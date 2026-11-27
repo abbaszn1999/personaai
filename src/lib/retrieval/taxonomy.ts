@@ -116,6 +116,36 @@ export function categoryToGarmentSlot(category: string | null, subcategory?: str
   }
 }
 
+/**
+ * The try-on slot the merchant's own Persona mapping implies, read off the first
+ * `persona > dept > category > leaf` path. Preferred over the title-derived slot above: the
+ * mapping is a reviewed decision per collection, while title keywords miss whole catalogs (a
+ * singular "Pant", "C101-SKINNY", "Linen Suit") and sometimes mislead ("Derby Dress Shoes" read
+ * as a dress). A full-body leaf (dress, suit, set, swimsuit, sleepwear set) takes the "dress"
+ * slot because it occupies the torso and the legs together.
+ *
+ * Null when no path is a Persona path, or every Persona path names a merchant's custom category,
+ * so the caller falls back to the title.
+ */
+export function personaPathToGarmentSlot(categoryPaths: readonly (readonly string[])[]): GarmentCategory | null {
+  for (const path of categoryPaths) {
+    if (path[0] !== "persona") continue;
+    switch (path[2]) {
+      case "top":
+        return "top";
+      case "bottom":
+        return "bottom";
+      case "full-body":
+        return "dress";
+      case "outerwear":
+        return "outerwear";
+      case "footwear":
+        return "shoes";
+    }
+  }
+  return null;
+}
+
 /** Synonyms a merchant might actually use, mapped onto one canonical subcategory. The
  *  canonical value itself is matched implicitly, so it never needs an entry here. */
 const SUBCATEGORY_SYNONYMS: Record<string, string> = {

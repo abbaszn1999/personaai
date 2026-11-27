@@ -5,7 +5,7 @@ import { getShopifyAccessToken, hydrateShopifyProducts, normalizeShopifyDomain }
 import { hydrateWooProducts, normalizeWordPressUrl } from "@/lib/woocommerce/client";
 import { decodeCredentials } from "@/lib/utils/crypto";
 import type { StoreConnectionRow } from "@/lib/db/store-connections";
-import { categoryToGarmentSlot } from "@/lib/retrieval/taxonomy";
+import { categoryToGarmentSlot, personaPathToGarmentSlot } from "@/lib/retrieval/taxonomy";
 import type { CatalogCandidate } from "@/lib/retrieval/types";
 import { productImageProxyUrl } from "@/lib/images/product-image";
 import { variantTypeForOptionName } from "@/lib/catalog/option-groups";
@@ -32,10 +32,12 @@ function toVariants(groups: VariantOptionGroups | undefined, inStock: boolean): 
 /**
  * Converts an indexed row into the `Product` the chat UI renders.
  *
- * `garmentSlot` is computed from `garmentCategory`/`garmentSubcategory` — an internal,
- * title-derived pair kept separate from `categoryPaths`, which holds the store's own real
- * (and possibly multi-level) category names rather than a fixed vocabulary
- * `categoryToGarmentSlot` understands.
+ * `garmentSlot` comes from the product's Persona path when it has one — the merchant's reviewed
+ * mapping, which knows a "Pant" or a "C101-SKINNY" is a bottom where the title cannot. Only a
+ * product with no Persona path falls back to `garmentCategory`/`garmentSubcategory`, an internal
+ * title-derived pair kept separate from `categoryPaths`, which holds the store's own real (and
+ * possibly multi-level) category names rather than a fixed vocabulary `categoryToGarmentSlot`
+ * understands.
  *
  * `categoryId`/`tags` are flattened from every path: `categoryId` uses the primary path's own
  * most specific tag (or its root, if the path is only one level), and `tags` collects every
@@ -72,7 +74,9 @@ export function toProduct(candidate: CatalogCandidate, variantOptions?: VariantO
     rating: 0,
     reviewCount: 0,
     inStock: candidate.inStock,
-    garmentSlot: categoryToGarmentSlot(candidate.garmentCategory, candidate.garmentSubcategory),
+    garmentSlot:
+      personaPathToGarmentSlot(candidate.categoryPaths) ??
+      categoryToGarmentSlot(candidate.garmentCategory, candidate.garmentSubcategory),
     ...(garmentLeafOf(candidate) ? { garmentLeaf: garmentLeafOf(candidate) } : {}),
     attributes: candidate.attributes,
     ...(candidate.fitSizes?.length ? { fitSizes: candidate.fitSizes } : {}),
