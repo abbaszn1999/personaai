@@ -214,7 +214,7 @@ function TryOnExperience({
   onFillViewportChange?: (fill: boolean) => void;
   demo?: DemoSeed;
 }) {
-  const agent = useTryOnAgent(embed, branding?.welcomeMessage, workspaceId, shopper, demo);
+  const agent = useTryOnAgent(embed, branding?.welcomeMessage, workspaceId, shopper, demo, branding?.imageEngine);
   const shopperSession = React.useContext(EmbedShopperSessionContext);
 
   React.useLayoutEffect(() => {

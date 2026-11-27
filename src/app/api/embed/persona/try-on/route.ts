@@ -2,7 +2,8 @@ import { NextRequest } from "next/server";
 import { getUserById } from "@/lib/db/users";
 import { consumeImageGeneration } from "@/lib/db/image-generations";
 import { canGenerateImage, getAccountBillingContext } from "@/lib/billing/account";
-import { estimateTryOnCostNanos } from "@/lib/billing/pricing";
+import { estimateTryOnCostNanosFor } from "@/lib/billing/pricing";
+import { resolveImageEngine } from "@/modules/workspaces/image-engines";
 import { generateTryOnImage } from "@/lib/try-on/image-generation";
 import { parseTryOnGarments } from "@/lib/try-on/request";
 import { dedupeRequest, parseRequestId } from "@/lib/try-on/dedupe";
@@ -34,6 +35,8 @@ export async function POST(req: NextRequest) {
     const resolution = await resolveEmbedRequest(body.embedToken, { req, kind: "paid" });
     if ("error" in resolution) return resolution.error;
     const { workspace } = resolution;
+    // The store's chosen engine renders every avatar and try-on.
+    const engine = resolveImageEngine(workspace.branding.imageEngine);
 
     // Independent lookups of the same owner, so one trip's wait instead of two.
     const [user, billing] = await Promise.all([
@@ -56,7 +59,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Only a gate; what is charged afterwards is the real cost of the call.
-    if (!canGenerateImage(billing, estimateTryOnCostNanos(added.length))) {
+    if (!canGenerateImage(billing, estimateTryOnCostNanosFor(engine, added.length))) {
       return failure("insufficient_balance", OUT_OF_ALLOWANCE);
     }
 
@@ -69,6 +72,7 @@ export async function POST(req: NextRequest) {
         avatarImageUrl,
         kept: [],
         added,
+        engine,
       });
 
       // The picture goes back first; the charge is recorded once the response is out (see

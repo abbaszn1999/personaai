@@ -37,11 +37,12 @@ import {
   normalizeQuickReplies,
 } from "@/modules/workspaces/branding-schema";
 import { useWorkspaceStore } from "@/modules/workspaces/store";
-import { STUDIO_BACKDROPS } from "@/modules/wearable-agent/constants";
 import { WEARABLE_QUICK_REPLIES } from "@/modules/wearable-agent/mocks/responses";
 import { CatalogReadyGate } from "@/modules/store/components/catalog-ready-gate";
 import { cn } from "@/lib/utils/cn";
 import { FontPicker } from "./font-picker";
+import { AvatarBackdropPicker } from "./avatar-backdrop-picker";
+import { ImageEnginePicker } from "./image-engine-picker";
 import { loadGoogleFont } from "@/lib/fonts/google-fonts";
 import { BrandingLivePreview, type PreviewDevice, type PreviewScreen } from "./branding-live-preview";
 import { useOnboardingAudiences } from "@/modules/wearable-agent/hooks/use-onboarding-audiences";
@@ -471,39 +472,15 @@ export function WsBrandingEditor({ workspace }: Props) {
               </div>
             </Field>
 
-            <Field
-              label="Studio backdrop"
-              hint="The fixed background behind every shopper's avatar. Shoppers can't change it."
-            >
-              <div className="grid grid-cols-4 gap-2">
-                {STUDIO_BACKDROPS.map((bg) => {
-                  const active = (form.studioBackdropId || "backdrop-1") === bg.id;
-                  return (
-                    <button
-                      key={bg.id}
-                      type="button"
-                      title={bg.label}
-                      aria-label={bg.label}
-                      onClick={() => {
-                        update({ studioBackdropId: bg.id });
-                        chooseScreen("chat");
-                      }}
-                      className={cn(
-                        "relative aspect-[3/4] overflow-hidden rounded-[var(--radius-md)] border-2 transition-all",
-                        active ? "border-[var(--color-brand)]" : "border-[var(--color-border)] hover:border-[var(--color-border-strong)]"
-                      )}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={bg.url} alt="" className="h-full w-full object-cover" />
-                      {active && (
-                        <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--color-brand)]">
-                          <Check className="h-2.5 w-2.5 text-[var(--color-brand-contrast)]" />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+            <Field label="Image engine">
+              <ImageEnginePicker value={form.imageEngine} onChange={(imageEngine) => update({ imageEngine })} />
+            </Field>
+
+            <Field label="Avatar backdrops">
+              <AvatarBackdropPicker
+                value={form.avatarBackdrops}
+                onChange={(avatarBackdrops) => update({ avatarBackdrops })}
+              />
             </Field>
 
             <Field label="Brand color" hint="Used for buttons, your shopper's messages, and highlights.">

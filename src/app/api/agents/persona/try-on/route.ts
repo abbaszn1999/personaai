@@ -2,7 +2,9 @@ import { NextRequest } from "next/server";
 import { getCurrentUser } from "@/modules/auth/lib/get-user";
 import { consumeImageGeneration } from "@/lib/db/image-generations";
 import { canGenerateImage, getAccountBillingContext } from "@/lib/billing/account";
-import { estimateTryOnCostNanos } from "@/lib/billing/pricing";
+import { estimateTryOnCostNanosFor } from "@/lib/billing/pricing";
+import { getWorkspacesByOwner } from "@/lib/db/workspaces";
+import { isImageEngine, resolveImageEngine } from "@/modules/workspaces/image-engines";
 import { generateTryOnImage } from "@/lib/try-on/image-generation";
 import { parseTryOnGarments } from "@/lib/try-on/request";
 import { dedupeRequest, parseRequestId } from "@/lib/try-on/dedupe";
@@ -27,10 +29,11 @@ export async function POST(req: NextRequest) {
     const user = await getCurrentUser();
     if (!user) return failure("unauthorized", "Unauthorized");
 
-    const billing = await getAccountBillingContext(user.id);
-    if (!billing) return failure("insufficient_balance", OUT_OF_ALLOWANCE);
-
     const body = await req.json();
+    const [billing, [workspace]] = await Promise.all([getAccountBillingContext(user.id), getWorkspacesByOwner(user.id)]);
+    if (!billing) return failure("insufficient_balance", OUT_OF_ALLOWANCE);
+    // The saved engine, or the one the Branding page's live preview names before it is saved.
+    const engine = isImageEngine(body.imageEngine) ? body.imageEngine : resolveImageEngine(workspace?.branding.imageEngine);
     const { avatarImageUrl } = body;
 
     if (typeof avatarImageUrl !== "string" || !avatarImageUrl) {
@@ -43,7 +46,7 @@ export async function POST(req: NextRequest) {
 
     // Only a gate: it stops an account that cannot afford a render from starting one. What is
     // charged afterwards is the real cost of the call, not this estimate.
-    if (!canGenerateImage(billing, estimateTryOnCostNanos(added.length))) {
+    if (!canGenerateImage(billing, estimateTryOnCostNanosFor(engine, added.length))) {
       return failure("insufficient_balance", OUT_OF_ALLOWANCE);
     }
 
@@ -53,6 +56,7 @@ export async function POST(req: NextRequest) {
         avatarImageUrl,
         kept: [],
         added,
+        engine,
       });
 
       // The picture goes back first; the charge is recorded once the response is out (see

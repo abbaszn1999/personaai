@@ -7,7 +7,8 @@
  * the caller so each render is charged at its real cost (`geminiImageCostNanos`).
  */
 import { NANO_BANANA_1K_IMAGE_TOKENS, type GeminiImageTokenCounts } from "@/lib/billing/pricing";
-import { isRetryableTryOnError, type TryOnErrorCode } from "@/lib/try-on/errors";
+import type { TryOnErrorCode } from "@/lib/try-on/errors";
+import { ImageModelError } from "./image-model-error";
 import { getPlatformGeminiApiKey } from "./gemini";
 
 const INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
@@ -40,19 +41,10 @@ export const TOTAL_BUDGET_MS = WEAR_LIMITS.totalBudgetMs;
 const MIN_RETRY_MS = 12_000;
 const RETRY_DELAY_MS = 1_500;
 
-export class GeminiImageError extends Error {
-  constructor(
-    message: string,
-    public status?: number,
-    public code: TryOnErrorCode = "provider_busy"
-  ) {
-    super(message);
+export class GeminiImageError extends ImageModelError {
+  constructor(message: string, status?: number, code: TryOnErrorCode = "provider_busy") {
+    super(message, status, code);
     this.name = "GeminiImageError";
-  }
-
-  /** Whether asking the model again can help. */
-  get retryable(): boolean {
-    return isRetryableTryOnError(this.code);
   }
 }
 

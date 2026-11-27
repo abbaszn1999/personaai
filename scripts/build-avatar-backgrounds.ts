@@ -1,16 +1,18 @@
 /**
- * Renders the three studio backdrops that are sent to Gemini as the second reference image when an
+ * Renders the studio backdrops that are sent to Gemini as the second reference image when an
  * avatar is generated (see src/lib/try-on/avatar-backgrounds.ts). Sending the real backdrop, rather
  * than describing a colour in words, is what makes the colour come out right.
  *
  *   npx tsx scripts/build-avatar-backgrounds.ts
  *
- * Writes src/lib/try-on/backgrounds/{magenta,sage,studio-grey}.jpg (768x1024, 3:4 like the avatar).
- * The files are committed; re-run this only to change how a backdrop looks.
+ * Writes src/lib/try-on/backgrounds/<id>.jpg (768x1024, 3:4 like the avatar) for every option in
+ * src/modules/workspaces/avatar-backdrops.ts, which is where the colours live. The files are
+ * committed; re-run this only to add a backdrop or change how one looks.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
+import { AVATAR_BACKDROP_OPTIONS } from "../src/modules/workspaces/avatar-backdrops";
 
 const WIDTH = 768;
 const HEIGHT = 1024;
@@ -97,9 +99,10 @@ function studioGrey(x: number, y: number): Rgb {
 
 async function main() {
   mkdirSync(OUT_DIR, { recursive: true });
-  await render("magenta.jpg", colourSweep([214, 64, 159]));
-  await render("sage.jpg", colourSweep([150, 183, 134]));
-  await render("studio-grey.jpg", studioGrey);
+  for (const option of AVATAR_BACKDROP_OPTIONS) {
+    const shade = option.lighting === "studio" ? studioGrey : colourSweep([...option.rgb] as Rgb);
+    await render(`${option.id}.jpg`, shade);
+  }
 }
 
 main().catch((err) => {

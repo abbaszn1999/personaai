@@ -316,7 +316,9 @@ async function streamAvatarVariations(
   embed: EmbedRuntimeConfig | undefined,
   onVariation: (variation: AvatarVariation) => void,
   count?: number,
-  sessionId?: string | null
+  sessionId?: string | null,
+  /** Dashboard only (see `useTryOnAgent`'s `imageEngine`); never sent from a shopper's widget. */
+  imageEngine?: string
 ): Promise<{ successCount: number } | { error: string }> {
   try {
     const res = await fetch(embed ? `${embed.apiBase}/persona/avatar` : "/api/agents/persona/avatar", {
@@ -336,6 +338,7 @@ async function streamAvatarVariations(
         shoeSizeEu: profile.shoeSizeEu,
         ...(count ? { count } : {}),
         ...(sessionId ? { sessionId } : {}),
+        ...(!embed && imageEngine ? { imageEngine } : {}),
       }),
     });
 
@@ -628,8 +631,13 @@ export function useTryOnAgent(
   shopper?: ShopperProfileBridge,
   /** Starts as an already-set-up shopper (avatar, measurements, welcome message) instead of at
    *  onboarding. Used only by the branding page's live preview. */
-  demo?: DemoSeed | null
+  demo?: DemoSeed | null,
+  /** The Branding page preview's unsaved image engine. Sent only on dashboard requests: a shopper's
+   *  widget always renders with the store's saved engine. */
+  imageEngine?: string
 ) {
+  const imageEngineRef = React.useRef(imageEngine);
+  imageEngineRef.current = imageEngine;
   const demoSeedProfile = demo ? demoProfile(demo.audience) : null;
   const demoWelcome: ChatMessage = welcomeMessage ? { ...INITIAL_WEARABLE_MESSAGE, content: welcomeMessage } : INITIAL_WEARABLE_MESSAGE;
   const localPersisted = embed ? normalizePersistedState(loadEmbedState<unknown>(embed.embedToken)) : null;
@@ -1235,7 +1243,7 @@ export function useTryOnAgent(
           ? { ...s, generationProgress: Math.max(s.generationProgress, arrived), avatarsArrived: collected.length }
           : s
       );
-    }, undefined, embed ? embedSessionIdRef.current : null).then((result) => {
+    }, undefined, embed ? embedSessionIdRef.current : null, imageEngineRef.current).then((result) => {
       stopTimer();
 
       if ("error" in result && !receivedAny) {
@@ -1439,7 +1447,8 @@ export function useTryOnAgent(
         regeneratedVariation = variation;
       },
       1,
-      embed ? embedSessionIdRef.current : null
+      embed ? embedSessionIdRef.current : null,
+      imageEngineRef.current
     );
 
     setState((s) => {
@@ -1597,6 +1606,7 @@ export function useTryOnAgent(
           ...(p.garmentLeaf ? { leaf: p.garmentLeaf } : {}),
         })),
         ...(embed ? { sessionId: embedSessionIdRef.current } : {}),
+        ...(!embed && imageEngineRef.current ? { imageEngine: imageEngineRef.current } : {}),
       });
       imageUrl = await requestTryOnImage((signal) =>
         fetch(embed ? `${embed.apiBase}/persona/try-on` : "/api/agents/persona/try-on", {

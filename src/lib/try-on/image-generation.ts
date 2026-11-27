@@ -1,11 +1,14 @@
-import { AVATAR_LIMITS, editGeminiImage, GeminiImageError } from "@/lib/ai/gemini-image";
-import { estimateAvatarCostNanos, estimateTryOnCostNanos, geminiImageCostNanos } from "@/lib/billing/pricing";
+import { AVATAR_LIMITS } from "@/lib/ai/gemini-image";
+import { renderImage } from "@/lib/ai/image-engine";
+import { ImageModelError } from "@/lib/ai/image-model-error";
+import { estimateAvatarCostNanosFor, estimateTryOnCostNanosFor } from "@/lib/billing/pricing";
+import { DEFAULT_IMAGE_ENGINE, type ImageEngine } from "@/modules/workspaces/image-engines";
 import { PersonaAgentError } from "@/lib/try-on/errors";
 import { prepareAvatarForTryOn, preparePhotoForAvatar } from "@/lib/try-on/image-passthrough";
 import { loadGarmentReference, readImageBytes } from "@/lib/try-on/image-source";
 import { tryOnRenderGate } from "@/lib/try-on/render-gate";
 import { buildTryOnPrompt } from "@/lib/try-on/prompt";
-import { AVATAR_BACKGROUNDS, loadAvatarBackground } from "@/lib/try-on/avatar-backgrounds";
+import { AVATAR_BACKGROUNDS, avatarBackgroundsFor, loadAvatarBackground } from "@/lib/try-on/avatar-backgrounds";
 import { AVATAR_STYLE_LABELS } from "@/modules/wearable-agent/constants";
 import type { AvatarVariation } from "@/modules/wearable-agent/types";
 import type { GarmentCategory } from "@/modules/wearable-agent/utils/fit-metrics";
@@ -107,12 +110,28 @@ export interface GenerateAvatarVariationsInput {
   waistCm?: number;
   ageYears?: number;
   shoeSizeEu: number;
+  /** The merchant's backdrop per avatar, in style order (`branding.avatarBackdrops`). Missing or
+   *  unknown entries use that avatar's default backdrop. */
+  backdrops?: readonly string[] | null;
+  /** The store's image engine (`branding.imageEngine`). Defaults to studio. */
+  engine?: ImageEngine;
+}
+
+/** What a shopper is told when one avatar fails, worded from the code: a provider's own error text
+ *  (and its name) stays in the server log. */
+function avatarFailureMessage(err: unknown): string {
+  if (!(err instanceof ImageModelError)) return "This variation failed to generate.";
+  if (err.code === "timeout") return "This avatar took too long to render. Please try again.";
+  if (err.code === "rejected") return "This photo couldn't be turned into an avatar. Please try a different photo.";
+  if (err.code === "not_configured") return "Avatar creation is not available right now.";
+  return "This variation failed to generate. Please try again.";
 }
 
 /**
  * Generates up to `count` avatar variations in parallel, each in a different outfit style,
- * each rendered as an opaque photo in front of its own {@link AVATAR_BACKGROUNDS} image. One
- * failed call doesn't sink the whole batch — only successful results are returned.
+ * each rendered as an opaque photo in front of the backdrop the merchant chose for that avatar
+ * (see {@link AVATAR_BACKGROUNDS}). One failed call doesn't sink the whole batch — only successful
+ * results are returned.
  */
 export async function generateAvatarVariations(
   input: GenerateAvatarVariationsInput,
@@ -177,6 +196,9 @@ export async function* generateAvatarVariationsStream(
     return;
   }
 
+  const backgrounds = avatarBackgroundsFor(input.backdrops);
+  const engine = input.engine ?? DEFAULT_IMAGE_ENGINE;
+
   // All the requests are created here, up front, so the styles render at the same time.
   const pending = new Map<number, { label: string; promise: Promise<{ variation: AvatarVariation; costNanos: number }> }>(
     stylesToUse.map((style, index) => [
@@ -184,10 +206,11 @@ export async function* generateAvatarVariationsStream(
       {
         label: style.label,
         promise: (async () => {
-          const background = AVATAR_BACKGROUNDS[index];
+          const background = backgrounds[index];
           // The photo is image 1 and the backdrop image 2: the prompt's numbering and this
           // array's order are one contract.
-          const generated = await editGeminiImage({
+          const generated = await renderImage({
+            engine,
             prompt: buildAvatarPrompt(input, style.styleHint, background.name),
             images: [
               { data: photo.data, mimeType: photo.mimeType },
@@ -196,9 +219,9 @@ export async function* generateAvatarVariationsStream(
             aspectRatio: AVATAR_ASPECT_RATIO,
             limits: AVATAR_LIMITS,
           });
-          // The real cost comes from the token counts Google returned for this exact call. Only a
+          // The real cost comes from the token counts the provider returned for this exact call. Only a
           // response that omitted them falls back to the estimate, so an avatar is never free.
-          const costNanos = generated.usage ? geminiImageCostNanos(generated.usage) : estimateAvatarCostNanos();
+          const costNanos = generated.costNanos ?? estimateAvatarCostNanosFor(engine);
           // The render is used as it came back, background included: no cut-out, no backdrop plate.
           return {
             variation: {
@@ -232,7 +255,7 @@ export async function* generateAvatarVariationsStream(
       yield {
         type: "variation_error",
         label: slot.label,
-        message: err instanceof GeminiImageError ? err.message : "This variation failed to generate.",
+        message: avatarFailureMessage(err),
       };
     }
   }
@@ -261,6 +284,8 @@ export interface GenerateTryOnImageInput {
   kept: TryOnGarmentRef[];
   /** New or replacement garments — only these get sent as reference images. */
   added: TryOnGarmentRef[];
+  /** The store's image engine (`branding.imageEngine`). Defaults to studio. */
+  engine?: ImageEngine;
 }
 
 /**
@@ -320,7 +345,9 @@ async function renderTryOn(
 
     // The person is always image 1 and garment i is image i + 2: the prompt's numbering and this
     // array's order are one contract.
-    const generated = await editGeminiImage({
+    const engine = input.engine ?? DEFAULT_IMAGE_ENGINE;
+    const generated = await renderImage({
+      engine,
       prompt: buildTryOnPrompt(garments.map((g) => ({ slot: g.slot, leaf: g.leaf }))),
       images: [
         { data: person.data, mimeType: person.mimeType },
@@ -328,11 +355,9 @@ async function renderTryOn(
       ],
     });
 
-    // The real cost comes from the token counts Google returned for this exact call. Only a
+    // The real cost comes from the token counts the provider returned for this exact call. Only a
     // response that omitted them falls back to the estimate, so a render is never free.
-    const costNanos = generated.usage
-      ? geminiImageCostNanos(generated.usage)
-      : estimateTryOnCostNanos(garments.length);
+    const costNanos = generated.costNanos ?? estimateTryOnCostNanosFor(engine, garments.length);
 
     return {
       imageUrl: `data:${generated.mimeType};base64,${generated.image.toString("base64")}`,
@@ -340,7 +365,7 @@ async function renderTryOn(
       costNanos,
     };
   } catch (err) {
-    if (err instanceof PersonaAgentError || err instanceof GeminiImageError) throw err;
+    if (err instanceof PersonaAgentError || err instanceof ImageModelError) throw err;
     console.error("[try-on generateTryOnImage] failed", err);
     throw new PersonaAgentError("Failed to generate the try-on render. Please try again.", "internal");
   }

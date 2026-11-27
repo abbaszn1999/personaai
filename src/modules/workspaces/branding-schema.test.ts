@@ -48,6 +48,22 @@ describe("sanitizeBrandingPatch", () => {
     expect(sanitizeBrandingPatch({ studioBackdropId: "https://evil.test/bg.png" })).toEqual({});
   });
 
+  it("keeps one known backdrop per avatar and drops anything else", () => {
+    expect(sanitizeBrandingPatch({ avatarBackdrops: ["sage", "terracotta", "powder-blue"] })).toEqual({
+      avatarBackdrops: ["sage", "terracotta", "powder-blue"],
+    });
+    expect(sanitizeBrandingPatch({ avatarBackdrops: ["sage", "terracotta"] })).toEqual({});
+    expect(sanitizeBrandingPatch({ avatarBackdrops: ["sage", "terracotta", "#ff00ff"] })).toEqual({});
+    expect(sanitizeBrandingPatch({ avatarBackdrops: "sage" })).toEqual({});
+    expect(defaultBranding().avatarBackdrops).toEqual(["magenta", "sage", "studio-grey"]);
+  });
+
+  it("keeps a known image engine and drops anything else, including model names", () => {
+    expect(sanitizeBrandingPatch({ imageEngine: "fast" })).toEqual({ imageEngine: "fast" });
+    expect(sanitizeBrandingPatch({ imageEngine: "gpt-image-2.6-flare" })).toEqual({});
+    expect(defaultBranding().imageEngine).toBe("studio");
+  });
+
   it("keeps liveTryOnEnabled only when boolean", () => {
     expect(sanitizeBrandingPatch({ liveTryOnEnabled: "no" })).toEqual({});
     expect(sanitizeBrandingPatch({ liveTryOnEnabled: false })).toEqual({ liveTryOnEnabled: false });

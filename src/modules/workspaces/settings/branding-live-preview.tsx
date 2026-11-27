@@ -49,7 +49,11 @@ export function BrandingLivePreview({
   audiences,
   resetKey,
 }: BrandingLivePreviewProps) {
-  const wearable = React.useMemo(() => toWearableBranding(branding), [branding]);
+  // The unsaved engine rides along so the preview's avatars and try-ons use what is on screen.
+  const wearable = React.useMemo(
+    () => ({ ...toWearableBranding(branding), imageEngine: branding.imageEngine }),
+    [branding]
+  );
   const demoAudience = demoAudienceFor(audiences);
   const demo = React.useMemo(() => ({ audience: demoAudience }), [demoAudience]);
   const catalog = useCatalogReadiness();

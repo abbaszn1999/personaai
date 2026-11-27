@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AVATAR_BACKGROUNDS, loadAvatarBackground } from "./avatar-backgrounds";
+import { AVATAR_BACKGROUNDS, avatarBackgroundsFor, loadAvatarBackground } from "./avatar-backgrounds";
 import { buildAvatarPrompt } from "./image-generation";
 
 const ADULT = { heightCm: 180, weightKg: 80, chestCm: 100, waistCm: 85, shoeSizeEu: 43 };
@@ -36,11 +36,23 @@ describe("buildAvatarPrompt", () => {
     expect(sage).not.toMatch(/magenta/);
   });
 
-  it("has a backdrop image on disk for every avatar style", () => {
-    expect(AVATAR_BACKGROUNDS.map((b) => b.id)).toEqual(["magenta", "sage", "studio-grey"]);
+  it("has a backdrop image on disk for every backdrop a merchant can pick", () => {
+    expect(AVATAR_BACKGROUNDS.map((b) => b.id)).toEqual(["magenta", "sage", "studio-grey", "powder-blue", "terracotta"]);
     for (const background of AVATAR_BACKGROUNDS) {
       expect(loadAvatarBackground(background).length).toBeGreaterThan(10_000);
     }
+  });
+
+  it("renders each avatar on the merchant's backdrop, falling back to the original colours", () => {
+    expect(avatarBackgroundsFor(undefined).map((b) => b.id)).toEqual(["magenta", "sage", "studio-grey"]);
+    expect(avatarBackgroundsFor(["terracotta", "powder-blue", "terracotta"]).map((b) => b.id)).toEqual([
+      "terracotta",
+      "powder-blue",
+      "terracotta",
+    ]);
+    expect(avatarBackgroundsFor(["nope", "sage"]).map((b) => b.id)).toEqual(["magenta", "sage", "studio-grey"]);
+    const blue = buildAvatarPrompt(ADULT, "a navy suit", avatarBackgroundsFor(["powder-blue"])[0].name);
+    expect(blue).toMatch(/the soft powder blue studio backdrop/);
   });
 
   it("is identical across shoppers apart from body and outfit", () => {

@@ -1,3 +1,5 @@
+import type { ImageEngine } from "@/modules/workspaces/image-engines";
+
 /** Prices in nano-dollars (1e-9 USD) so every charge is an integer.
  *
  *  Every vendor price below was checked against the vendor's published pricing on 2026-10-06:
@@ -8,6 +10,9 @@
  *  - Gemini Nano Banana 2.1 (`gemini-nano-banana-2.1`), Standard tier, per Google's Gemini API
  *    pricing page: $1.50 per 1M input tokens, $7.50 per 1M text and thinking output tokens,
  *    $30 per 1M image output tokens. Avatar and try-on renders. See `geminiImageCostNanos`.
+ *  - OpenAI GPT Image 2.6 Flare (`gpt-image-2.6-flare`), the "Fast" image engine, per OpenAI's model
+ *    page (checked 2026-11-27): $5 per 1M text input tokens, $8 per 1M image input tokens, $30 per 1M
+ *    image output tokens. See `openAiImageCostNanos`.
  *  - Decart: realtime Lucy at 720p is $0.02 per second of active generation (docs.platform.decart.ai).
  *
  *  One session unit is priced exactly at one search, so a search always completes a unit and chat
@@ -203,9 +208,65 @@ export function estimateAvatarCostNanos(): number {
   });
 }
 
+/* ── OpenAI GPT Image 2.6 Flare (the "Fast" engine) ─────────────────────── */
+
+/** Flare token prices, in nano-dollars per single token: $5 text input, $8 image input, $30 output. */
+export const FLARE_TEXT_INPUT_NANOS_PER_TOKEN = 5_000;
+export const FLARE_IMAGE_INPUT_NANOS_PER_TOKEN = 8_000;
+/** OpenAI publishes one output rate for image models; any text output is billed at it too. */
+export const FLARE_OUTPUT_NANOS_PER_TOKEN = 30_000;
+
+/**
+ * Estimates for the pre-check only (the real charge is the usage OpenAI returns), set a little above
+ * two real renders at our settings (medium, low complexity, 1024x1536) on 2026-11-27:
+ *   avatar (photo + backdrop):  711 text in, 1,536 image in, 1,132 out  ->  $0.0498, 9.9 s
+ *   try-on (avatar + 1 coat):    74 text in, 2,292 image in, 1,132 out  ->  $0.0527, 6.1 s
+ * The `[openai-image]` log line prints the real counts for every render.
+ */
+export const FLARE_OUTPUT_IMAGE_TOKENS = 1_200;
+export const FLARE_INPUT_IMAGE_TOKENS = 1_200;
+export const FLARE_PROMPT_TOKENS = 800;
+
+export interface OpenAiImageTokenCounts {
+  /** `usage.input_tokens_details.text_tokens`. */
+  textInputTokens: number;
+  /** `usage.input_tokens_details.image_tokens`. */
+  imageInputTokens: number;
+  /** `usage.output_tokens`: the image, plus any text the model wrote. */
+  outputTokens: number;
+}
+
+/** Nano-dollar cost of one Flare render from its real token usage. */
+export function openAiImageCostNanos(tokens: OpenAiImageTokenCounts): number {
+  return (
+    wholeImageTokens(tokens.textInputTokens) * FLARE_TEXT_INPUT_NANOS_PER_TOKEN +
+    wholeImageTokens(tokens.imageInputTokens) * FLARE_IMAGE_INPUT_NANOS_PER_TOKEN +
+    wholeImageTokens(tokens.outputTokens) * FLARE_OUTPUT_NANOS_PER_TOKEN
+  );
+}
+
+function estimateFlareRenderNanos(inputImages: number): number {
+  return openAiImageCostNanos({
+    textInputTokens: FLARE_PROMPT_TOKENS,
+    imageInputTokens: inputImages * FLARE_INPUT_IMAGE_TOKENS,
+    outputTokens: FLARE_OUTPUT_IMAGE_TOKENS,
+  });
+}
+
+/** The engine-aware versions of the estimates above, for routes that know the store's engine. */
+export function estimateTryOnCostNanosFor(engine: ImageEngine, garmentCount: number): number {
+  if (engine === "studio") return estimateTryOnCostNanos(garmentCount);
+  const count = Number.isFinite(garmentCount) ? Math.max(0, Math.floor(garmentCount)) : 0;
+  return count <= 0 ? 0 : estimateFlareRenderNanos(count + 1);
+}
+
+export function estimateAvatarCostNanosFor(engine: ImageEngine): number {
+  return engine === "studio" ? estimateAvatarCostNanos() : estimateFlareRenderNanos(2);
+}
+
 /** Whole $0.01 units one avatar render is expected to settle at, rounded up. */
-export function estimateAvatarUnits(): number {
-  return Math.max(1, Math.ceil(estimateAvatarCostNanos() / GARMENT_UNIT_NANOS));
+export function estimateAvatarUnits(engine: ImageEngine = "studio"): number {
+  return Math.max(1, Math.ceil(estimateAvatarCostNanosFor(engine) / GARMENT_UNIT_NANOS));
 }
 
 /** One billed live second, in nano-dollars. $1.20 per minute. */

@@ -1,4 +1,6 @@
 import type { WorkspaceBranding } from "./types";
+import { DEFAULT_AVATAR_BACKDROPS } from "./avatar-backdrops";
+import { DEFAULT_IMAGE_ENGINE } from "./image-engines";
 
 export function defaultBranding(): WorkspaceBranding {
   return {
@@ -13,6 +15,8 @@ export function defaultBranding(): WorkspaceBranding {
     theme: "dark",
     liveTryOnEnabled: true,
     studioBackdropId: "backdrop-1",
+    avatarBackdrops: [...DEFAULT_AVATAR_BACKDROPS],
+    imageEngine: DEFAULT_IMAGE_ENGINE,
     statusText: "Online — personalised for your profile",
     inputPlaceholder: "Ask about clothes, style, sizing…",
     quickReplies: null,

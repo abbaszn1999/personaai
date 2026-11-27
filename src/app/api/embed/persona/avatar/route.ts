@@ -2,7 +2,8 @@ import { NextRequest } from "next/server";
 import { getUserById } from "@/lib/db/users";
 import { consumeImageGeneration } from "@/lib/db/image-generations";
 import { canGenerateImage, getAccountBillingContext } from "@/lib/billing/account";
-import { estimateAvatarCostNanos, estimateAvatarUnits } from "@/lib/billing/pricing";
+import { estimateAvatarCostNanosFor, estimateAvatarUnits } from "@/lib/billing/pricing";
+import { resolveImageEngine } from "@/modules/workspaces/image-engines";
 import { parseAvatarBodyMeasurements } from "@/lib/try-on/avatar-body";
 import {
   generateAvatarVariationsStream,
@@ -35,6 +36,8 @@ export async function POST(req: NextRequest) {
   const resolution = await resolveEmbedRequest(body.embedToken, { req, kind: "paid" });
   if ("error" in resolution) return resolution.error;
   const { workspace } = resolution;
+  // The store's chosen engine renders every avatar and try-on.
+  const engine = resolveImageEngine(workspace.branding.imageEngine);
 
   const user = await getUserById(workspace.ownerId);
   if (!user) {
@@ -42,7 +45,7 @@ export async function POST(req: NextRequest) {
   }
   const billing = await getAccountBillingContext(workspace.ownerId);
   // Only a gate: what is charged afterwards is each render's real cost, not this estimate.
-  if (!billing || !canGenerateImage(billing, estimateAvatarCostNanos())) {
+  if (!billing || !canGenerateImage(billing, estimateAvatarCostNanosFor(engine))) {
     return Response.json(
       { error: "This store has exhausted its monthly image allowance and purchased credits" },
       { status: 402, headers: EMBED_CORS_HEADERS }
@@ -67,7 +70,7 @@ export async function POST(req: NextRequest) {
   // above already passed, so at least one is always allowed.
   const availableGenerations = Math.max(
     1,
-    Math.floor((includedRemaining + billing.user.credits) / estimateAvatarUnits())
+    Math.floor((includedRemaining + billing.user.credits) / estimateAvatarUnits(engine))
   );
   const requestedCount = Math.min(
     typeof count === "number" && count > 0 ? count : DEFAULT_AVATAR_VARIATION_COUNT,
@@ -115,7 +118,8 @@ export async function POST(req: NextRequest) {
 
       try {
         for await (const event of generateAvatarVariationsStream(
-          { photoBase64, photoMimeType, ...measured.measurements },
+          // Each avatar is rendered on the backdrop the merchant picked for it on the Branding page.
+          { photoBase64, photoMimeType, ...measured.measurements, backdrops: workspace.branding.avatarBackdrops, engine },
           requestedCount
         )) {
           // All renders are already in flight and Google bills each one, so keep recording finished

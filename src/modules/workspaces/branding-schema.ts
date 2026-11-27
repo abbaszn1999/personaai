@@ -1,6 +1,8 @@
 import type { WearableBrandingInput } from "@/modules/wearable-agent/branding-context";
 import type { WorkspaceBranding, WorkspaceDisplayMode, WorkspaceTheme } from "./types";
 import { FONT_PICKER_OPTIONS } from "@/lib/fonts/google-fonts";
+import { sanitizeAvatarBackdrops } from "./avatar-backdrops";
+import { isImageEngine } from "./image-engines";
 
 export const BRANDING_LIMITS = {
   agentName: 40,
@@ -101,6 +103,9 @@ export function sanitizeBrandingPatch(input: unknown): Partial<WorkspaceBranding
   if (typeof raw.studioBackdropId === "string" && STUDIO_BACKDROP_IDS.has(raw.studioBackdropId)) {
     out.studioBackdropId = raw.studioBackdropId;
   }
+  const avatarBackdrops = sanitizeAvatarBackdrops(raw.avatarBackdrops);
+  if (avatarBackdrops) out.avatarBackdrops = avatarBackdrops;
+  if (isImageEngine(raw.imageEngine)) out.imageEngine = raw.imageEngine;
   if (raw.logoUrl === null) {
     out.logoUrl = null;
   } else if (

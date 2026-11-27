@@ -54,6 +54,15 @@ envVarGroups:
         sync: false
       - key: GEMINI_IMAGE_MODEL
         value: gemini-nano-banana-2.1
+      # The "Fast" image engine. Uses OPENAI_API_KEY below.
+      - key: OPENAI_IMAGE_MODEL
+        value: gpt-image-2.6-flare
+      - key: OPENAI_IMAGE_QUALITY
+        value: medium
+      - key: OPENAI_IMAGE_COMPLEXITY
+        value: low
+      - key: OPENAI_IMAGE_SIZE
+        value: 1024x1536
       - key: OPENAI_API_KEY
         sync: false
       - key: SIZING_RESEARCH_MODEL

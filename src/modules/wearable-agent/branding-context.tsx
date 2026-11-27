@@ -21,6 +21,10 @@ export interface WearableBranding {
 export interface WearableBrandingInput extends Partial<Omit<WearableBranding, "quickReplies">> {
   /** `null`/missing uses the built-in suggestions; an empty array hides them. */
   quickReplies?: string[] | null;
+  /** Only the Branding page's live preview sets this: its unsaved image engine, sent with the
+   *  dashboard's own renders. A shopper's widget never carries it (the store's saved engine is
+   *  read on the server). */
+  imageEngine?: string;
 }
 
 const DEFAULT_BRANDING: WearableBranding = {

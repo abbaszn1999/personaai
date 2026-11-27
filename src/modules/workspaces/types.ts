@@ -1,3 +1,6 @@
+import type { AvatarBackdropId } from "./avatar-backdrops";
+import type { ImageEngine } from "./image-engines";
+
 export type WorkspaceStatus = "active" | "draft" | "paused";
 
 export type WorkspaceDisplayMode = "floating" | "fullpage";
@@ -22,6 +25,12 @@ export interface WorkspaceBranding {
   liveTryOnEnabled: boolean;
   /** Studio plate behind the shopper's avatar. One of the built-in backdrop ids. */
   studioBackdropId: string;
+  /** The studio colour each of the shopper's three sign-up avatars is rendered on, in avatar
+   *  order (Casual, Shorts & T-shirt, Pants & T-shirt). Applies to avatars created after saving. */
+  avatarBackdrops: AvatarBackdropId[];
+  /** Which engine renders every avatar and try-on for this store. Labels only: the model behind
+   *  each is never shown to merchants or shoppers. */
+  imageEngine: ImageEngine;
   /** Line under the agent name in the chat header. */
   statusText: string;
   /** Placeholder inside the chat input. */

@@ -1,4 +1,4 @@
-import { GeminiImageError } from "@/lib/ai/gemini-image";
+import { ImageModelError } from "@/lib/ai/image-model-error";
 import {
   PersonaAgentError,
   tryOnErrorBody,
@@ -20,14 +20,14 @@ export function tryOnFailure(code: TryOnErrorCode, message: string): TryOnErrorR
 /**
  * Turns anything a render can throw into the status and body both try-on routes answer with.
  *
- * Provider failures are reworded: Gemini's own error text (status, JSON, project ids) is for
+ * Provider failures are reworded: the image model's own error text (status, JSON, project ids) is for
  * the server log, not for a shopper's browser, so it is replaced by a sentence that stays true
  * whatever the provider said.
  */
 export function toTryOnErrorResponse(err: unknown): TryOnErrorResponse {
   if (err instanceof PersonaAgentError) return tryOnFailure(err.code, err.message);
 
-  if (err instanceof GeminiImageError) {
+  if (err instanceof ImageModelError) {
     const message =
       err.code === "timeout" || err.code === "unreachable" || err.code === "no_image"
         ? err.message

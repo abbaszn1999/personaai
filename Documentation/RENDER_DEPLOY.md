@@ -70,7 +70,14 @@ GEMINI_CHAT_MODEL=...           # optional — Persona and Bundle model, default
 GEMINI_ATTRIBUTE_MODEL=...      # optional — Attribute model, defaults to GEMINI_CHAT_MODEL
 DECART_API_KEY=...              # same as local — live try-on
 
-# Sizing chart research (OpenAI)
+# The "Fast" image engine (OpenAI GPT Image 2.6 Flare). Merchants choose Studio (Gemini) or Fast on
+# Branding & Embed; the choice renders every avatar and try-on. All optional, these are the defaults.
+OPENAI_IMAGE_MODEL=gpt-image-2.6-flare
+OPENAI_IMAGE_QUALITY=medium      # low | medium | high | auto
+OPENAI_IMAGE_COMPLEXITY=low      # low | medium | high (OpenAI recommends low for edits)
+OPENAI_IMAGE_SIZE=1024x1536      # padded to 3:4 after rendering
+
+# Sizing chart research (OpenAI), also the Fast image engine's key
 OPENAI_API_KEY=...              # same as local
 SIZING_RESEARCH_MODEL=...       # same as local
 
