@@ -444,9 +444,9 @@ const ALLOWED_GAPS: Record<string, string[]> = {
     ...leafKeysFor("kids-girls", "footwear"),
   ],
   penti: [
-    // The ordinary apparel table has no knit- or hoodie-specific table.
+    // The ordinary apparel table has no knit-specific table. Hoodies and sweatshirts are sold in the
+    // same Athleisure range and XS-XL labels as the representative page, so that grid claims them.
     "women:top:knit",
-    "women:top:hoodie",
     // Penti's cited ordinary and swim sources publish no denim table.
     "women:bottom:jean",
     // Neither source names jumpsuits or rompers.

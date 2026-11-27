@@ -73,6 +73,7 @@ const DEMAND: Demand[] = [
   ["tom_tailor", "men:bottom:swim-short", "S,M,L,XL", undefined, "unsupported-source"],
   // Penti
   ["penti", "women:top:t-shirt", "XS,S,M,L,XL"],
+  ["penti", "women:top:hoodie", "XS,S,M,L,XL"],
   ["penti", "women:bottom:legging", "XS,S,M,L,XL"],
   ["penti", "women:bottom:legging", "1,2,3,4", undefined, "unsupported-source"],
   ["penti", "women:bottom:legging", "1\\\\2,3\\\\4,5\\\\6", undefined, "unsupported-source"],

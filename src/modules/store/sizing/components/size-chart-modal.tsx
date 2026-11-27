@@ -233,10 +233,10 @@ function SizeChartModalBody({
       if (!mapped.has(count.leafKey) || count.skuCount <= 0) continue;
       stocked.set(count.leafKey, (stocked.get(count.leafKey) ?? 0) + count.skuCount);
     }
-    // Only what this brand actually sells here. Offering every leaf the store maps listed a global
-    // brand's chart against subcategories it has no stock in, and made a brand with one polo shirt
-    // look like it covered the whole taxonomy. A scan from before leaf counts were recorded has
-    // nothing brand-specific to offer, so it keeps the store-wide list rather than showing nothing.
+    // Only what this brand actually sells here, so each chart's item badge counts real stock. Which
+    // charts and leaves are shown is decided by the store taxonomy (`storeLeaves` below), not by this
+    // map. A scan from before leaf counts were recorded has nothing brand-specific to offer, so it
+    // keeps the store-wide list rather than showing nothing.
     if (stocked.size > 0) return stocked;
     return new Map(mappedLeaves.map((leaf) => [leaf, 0] as const));
   }, [chartLeafCounts, mappedLeaves, brandKey]);
@@ -247,20 +247,24 @@ function SizeChartModalBody({
 
   const allEntries = React.useMemo(() => buildEntries(charts), [charts]);
 
-  // Stage 4 used to filter only each block's "Covers" chips while still rendering every chart the
-  // brand publishes. That produced exactly the misleading state this guard fixes: a merchant with
-  // only `women:top:shirt` and `women:top:sweatshirt` selected still saw Swim Tops and Bras, both
-  // with no Covers row and zero items. Once the merchant taxonomy has loaded, a researched chart is
-  // part of this store's view only if at least one of its claimed leaves exists in that taxonomy.
-  // Empty-coverage charts are excluded too: they have no path by which any SKU can reach them.
+  // The store's whole mapped taxonomy, not only the leaves this brand stocks today. A chart has to be
+  // checkable before the products it sizes arrive: a private label's table, or a global brand's table
+  // for a subcategory the next sync will fill, is read here at 0 items and used once stock lands.
+  const storeLeaves = React.useMemo(() => new Set(mappedLeaves), [mappedLeaves]);
+
+  // A researched chart is part of this store's view when it is the store's own (private charts always
+  // show, whatever they cover) or when at least one leaf it claims is in the store's taxonomy. A shared
+  // chart only for leaves the store does not sell at all (Swim Tops and Bras for a store mapping only
+  // shirts) stays hidden, as does an empty-coverage shared chart: no SKU here can ever reach either.
   const entries = React.useMemo(() => {
-    if (!brandKey || !chartsLoaded || !merchantLeaves) return allEntries;
+    if (!brandKey || !chartsLoaded) return allEntries;
     return allEntries.filter(
       (entry) =>
         !isResearched(entry.chart) ||
-        entry.chart.coversLeaves.some((leaf) => merchantLeaves.has(leaf))
+        !entry.chart.shared ||
+        entry.chart.coversLeaves.some((leaf) => storeLeaves.has(leaf))
     );
-  }, [allEntries, chartsLoaded, brandKey, merchantLeaves]);
+  }, [allEntries, chartsLoaded, brandKey, storeLeaves]);
 
   // Only the departments this brand actually publishes for, in taxonomy order. Empty for the mock
   // charts, which is what hides the axis rather than showing a filter with one option in it.
@@ -455,6 +459,7 @@ function SizeChartModalBody({
               category={entry.category}
               active={entry}
               merchantLeaves={merchantLeaves}
+              storeLeaves={brandKey && chartsLoaded ? storeLeaves : null}
               product={product}
             />
           ))}
@@ -526,6 +531,7 @@ function CategoryBlock({
   category,
   active,
   merchantLeaves,
+  storeLeaves,
   product,
 }: {
   brandName: string;
@@ -533,12 +539,14 @@ function CategoryBlock({
   active: ChartEntry;
   /** This store's own persona leaves for this brand, and the SKU count behind each (from Stage 5's
    *  path data) — or null when the chart carries no `brandKey` to look one up by (the mock
-   *  `FoundSizeChart` charts). Narrows the "Covers" chips below to what this merchant actually maps
-   *  to, rather than everything the brand publishes — a merchant with two of a chart's seven leaves
-   *  in their taxonomy has no use for the other five, and showing them reads as "this chart covers
-   *  products you don't have". Also what lets this chart's own item badge sum only the leaves it
-   *  actually claims, instead of repeating the brand's whole `sizing_coverage` bucket total. */
+   *  `FoundSizeChart` charts). What lets this chart's own item badge sum only the leaves it actually
+   *  claims, instead of repeating the brand's whole `sizing_coverage` bucket total. */
   merchantLeaves: ReadonlyMap<string, number> | null;
+  /** Every leaf this store maps, stocked or not — or null before the taxonomy has loaded. Narrows a
+   *  shared chart's "Covers" chips to what this merchant sells (a store with two of a chart's seven
+   *  leaves has no use for the other five); the store's own charts list every leaf they were saved
+   *  for. A covered leaf with no stock yet still shows, so the table can be checked before a sync. */
+  storeLeaves: ReadonlySet<string> | null;
   product: SizingProduct | null;
 }) {
   const chart = active.chart;
@@ -550,14 +558,14 @@ function CategoryBlock({
   );
   const productSizes = product?.sizes ?? [];
   const firstHeader = chart.headers[0];
-  // Narrowed to leaves this merchant's own taxonomy actually maps to for this brand — see the note
-  // on `merchantLeaves` above. `null` (no brandKey to look one up by) falls back to every leaf the
-  // chart claims, same as before this filter existed.
+  // See the note on `storeLeaves` above: a private chart lists every leaf it covers, a shared chart
+  // the ones this store maps (stocked or not). `null` (taxonomy not loaded, or no brandKey to look
+  // one up by) falls back to every leaf the chart claims.
   const visibleCoveredLeaves = React.useMemo(() => {
     if (!researched) return [];
-    if (!merchantLeaves) return chart.coversLeaves;
-    return chart.coversLeaves.filter((leaf) => merchantLeaves.has(leaf));
-  }, [researched, chart, merchantLeaves]);
+    if (!chart.shared || !storeLeaves) return chart.coversLeaves;
+    return chart.coversLeaves.filter((leaf) => storeLeaves.has(leaf));
+  }, [researched, chart, storeLeaves]);
 
   // This chart's own item count, not the shared (brand x sizing category) bucket total every variant
   // under one department used to repeat identically — see doc note on `merchantLeaves` above. Summed

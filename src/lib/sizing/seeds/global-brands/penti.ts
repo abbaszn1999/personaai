@@ -66,6 +66,7 @@ const SWIM_HIP = [
 const APPAREL_NOTES = [
   "The official product-page table's malformed scraped hip/bottom columns are omitted; no bounds are inferred from them.",
   "Published gaps between adjacent chest and waist ranges are preserved exactly rather than widened.",
+  "Penti sells its women's sweatshirts and hoodies in the same Athleisure range and XS-XL labels as the representative product page, so the tops grid covers women:top:hoodie as well.",
 ];
 
 function braRows(): SeedChart["chartRows"] {
@@ -128,6 +129,7 @@ export const PENTI_SEED: SeedChart[] = [
     coversLeaves: [
       "women:top:t-shirt",
       "women:top:shirt",
+      "women:top:hoodie",
       "women:top:activewear-top",
       "women:top:sleep-top",
     ],
