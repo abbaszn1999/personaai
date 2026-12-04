@@ -808,6 +808,16 @@ const METAFIELD_DISCOVERY_LIMIT = 25;
 const SHOPIFY_VARIANT_FETCH_LIMIT = 250;
 
 /**
+ * How many of a product's collections are read per request. Membership drives category scope
+ * (`sourceCategoryIds`), so a truncated list silently drops a product from categories the merchant
+ * selected. Raised from 10: a store whose collections mirror a deep menu (department › category ›
+ * sub-category › fit › age) already puts products in 13. Shopify's connection cap is 250; measured
+ * on a 250-product page, the requested cost rose from 541 to 618 points, well inside the 1,000
+ * single-query limit.
+ */
+const SHOPIFY_PRODUCT_COLLECTION_LIMIT = 250;
+
+/**
  * A metafield identifier safe to inline into a query document.
  *
  * The identifiers reach here from a merchant's saved mapping, so they are untrusted input going into
@@ -880,7 +890,7 @@ function catalogProductFields(
       }
     }
   }
-  collections(first: 10) { nodes { id title } }
+  collections(first: ${SHOPIFY_PRODUCT_COLLECTION_LIMIT}) { nodes { id title } }
   ${metafieldsSelection(options)}
 `;
 }

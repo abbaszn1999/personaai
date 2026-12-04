@@ -190,19 +190,28 @@ export async function mergeSizingCoverage(connectionId: string, rows: CoverageRo
  * not change that.
  */
 async function getBrandTypes(connectionId: string): Promise<Map<string, BrandClassification>> {
-  const { data, error } = await db
-    .from("sizing_coverage")
-    .select("brand_key, brand_type, brand_canonical_name")
-    .eq("connection_id", connectionId)
-    .neq("brand_type", "unclassified");
+  const rows: Array<Record<string, unknown>> = [];
+  for (let from = 0; ; from += READ_PAGE) {
+    const { data, error } = await db
+      .from("sizing_coverage")
+      .select("brand_key, brand_type, brand_canonical_name")
+      .eq("connection_id", connectionId)
+      .neq("brand_type", "unclassified")
+      .order("id", { ascending: true })
+      .range(from, from + READ_PAGE - 1);
 
-  if (error) {
-    console.error("[db/sizing-coverage getBrandTypes]", connectionId, error);
-    return new Map();
+    if (error) {
+      console.error("[db/sizing-coverage getBrandTypes]", connectionId, error);
+      return new Map();
+    }
+
+    const page = (data as Array<Record<string, unknown>>) ?? [];
+    rows.push(...page);
+    if (page.length < READ_PAGE) break;
   }
 
   const types = new Map<string, BrandClassification>();
-  for (const row of (data as Array<Record<string, unknown>>) ?? []) {
+  for (const row of rows) {
     types.set((row.brand_key as string) ?? "", {
       brandType: row.brand_type as BrandType,
       canonicalName: (row.brand_canonical_name as string | null) ?? null,
@@ -236,19 +245,36 @@ export function forgetSizingCoverage(connectionId: string): void {
   coverageMemo().delete(connectionId);
 }
 
-async function readSizingCoverage(connectionId: string): Promise<SizingCoverageRow[]> {
-  const { data, error } = await db
-    .from("sizing_coverage")
-    .select("*")
-    .eq("connection_id", connectionId)
-    .order("sku_count", { ascending: false });
+/**
+ * Rows per request. The API returns at most 1,000 rows however many match, so one unpaged read of a
+ * large catalog's coverage (a 54,000-product store has 1,258 brand × category rows) silently dropped
+ * every row past the first thousand: those brands were never classified, researched or shown.
+ */
+const READ_PAGE = 1000;
 
-  if (error) {
-    console.error("[db/sizing-coverage listSizingCoverage]", connectionId, error);
-    throw error;
+async function readSizingCoverage(connectionId: string): Promise<SizingCoverageRow[]> {
+  const rows: Array<Record<string, unknown>> = [];
+  for (let from = 0; ; from += READ_PAGE) {
+    const { data, error } = await db
+      .from("sizing_coverage")
+      .select("*")
+      .eq("connection_id", connectionId)
+      .order("sku_count", { ascending: false })
+      // A unique tiebreak, so rows with equal counts cannot shift between pages.
+      .order("id", { ascending: true })
+      .range(from, from + READ_PAGE - 1);
+
+    if (error) {
+      console.error("[db/sizing-coverage listSizingCoverage]", connectionId, error);
+      throw error;
+    }
+
+    const page = (data as Array<Record<string, unknown>>) ?? [];
+    rows.push(...page);
+    if (page.length < READ_PAGE) break;
   }
 
-  return ((data as Array<Record<string, unknown>>) ?? []).map(rowToCoverage);
+  return rows.map(rowToCoverage);
 }
 
 /**

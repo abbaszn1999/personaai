@@ -33,7 +33,11 @@ export interface ClassificationResult {
 }
 
 export async function runBrandClassification(connection: StoreConnectionRow): Promise<ClassificationResult> {
-  const coverage = await listSizingCoverage(connection.id);
+  // Fresh, never the short-lived memo: the scan that just wrote this coverage may have run in another
+  // process, whose writes cannot clear this one's memo. A copy remembered while the scan was rewriting
+  // the table held no brands, so classification found nothing to do, and the run moved on with every
+  // brand still unclassified.
+  const coverage = await listSizingCoverage(connection.id, { fresh: true });
   const named = new Map<string, string>();
   let hasUnbranded = false;
 

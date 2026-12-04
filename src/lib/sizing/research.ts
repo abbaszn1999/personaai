@@ -157,7 +157,8 @@ export async function runChartResearch(
   const maxBrands = options.maxBrands ?? BRANDS_PER_TICK;
   const requested = new Set(options.brandKeys);
 
-  const coverage = await listSizingCoverage(connection.id);
+  // Fresh for the same reason as classification: types written by another process must be seen.
+  const coverage = await listSizingCoverage(connection.id, { fresh: true });
   const canonical = canonicalizeCoverageForCharts(coverage, connection.sizingBrandMapping);
   // Intersected with what the store actually carries as `global`, so a stale scope — a brand a
   // rescan dropped, or reclassified private since the request — cannot spend a search on a brand

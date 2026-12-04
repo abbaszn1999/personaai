@@ -12,6 +12,8 @@ import {
   type SizingRunRow,
 } from "@/lib/db/sizing-runs";
 import { runBrandClassification } from "./classify";
+import { listSizingCoverage } from "@/lib/db/sizing-coverage";
+import { UNKNOWN_BRAND_KEY } from "./keys";
 import { runChartResearch } from "./research";
 import { runSizingScan } from "./scan";
 import { loadSizingResolutionContext, resolveProductChart } from "./product-chart";
@@ -155,6 +157,19 @@ async function advanceRun(run: SizingRunRow): Promise<SizingPassResult> {
           `[sizing jobs] classified ${result.classified} brand(s) for ${connection.id}: ` +
             `${result.global} global, ${result.private} private, ${result.none} unbranded`
         );
+        // Never move on with brands still unanswered. A run that did once (it read a stale, empty
+        // brand list and classified nothing) parked on Stage 3 with every brand "Unclassified" and no
+        // error; failing here shows the merchant what happened, and a rescan classifies again.
+        const unanswered = new Set(
+          (await listSizingCoverage(connection.id, { fresh: true }))
+            .filter((row) => row.brandType === "unclassified" && row.brandKey !== UNKNOWN_BRAND_KEY)
+            .map((row) => row.brandKey)
+        );
+        if (unanswered.size > 0) {
+          throw new Error(
+            `Brand discovery left ${unanswered.size} brand(s) unclassified. Rescan the catalog to classify them again.`
+          );
+        }
         // `blocked` means waiting on the merchant, which is exactly right here: the next step spends
         // money on chart research, so it happens when they ask for a brand on Stage 4, not before.
         // The empty scope is what enforces that — see the research case below.
