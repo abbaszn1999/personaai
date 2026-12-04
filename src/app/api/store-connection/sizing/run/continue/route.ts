@@ -8,8 +8,8 @@ import { advanceBlockedRun } from "@/lib/db/sizing-runs";
  *
  * It no longer starts anything, and that is the change. Continuing past Stage 3 used to be the
  * authorisation to spend on chart research, so one press meant both "I have read the brand list" and
- * "search every one of them". Stage 4 now owns the second half of that decision, per brand
- * (`POST /sizing/research`), so this endpoint's only job is to record where the merchant got to.
+ * "search every one of them". Global charts now come only from the verified shared registry, so this
+ * endpoint's only job is to record where the merchant got to.
  *
  * Deliberately stage-aware rather than taking a target from the client: the pipeline's order is a
  * server fact, and a body parameter would let a client skip `assign` — the stage that decides which

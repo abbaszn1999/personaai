@@ -385,9 +385,8 @@ export async function listActivePublishingSizingRuns(): Promise<SizingRunRow[]> 
  *
  * Advances the stage rather than unblocking the current one, which is what this used to do. That
  * older behaviour was written when leaving Stage 3 was also the authorisation to spend on research:
- * one press meant both "I have seen the brands" and "start searching". Stage 4 now owns the second
- * half of that (see `queueScopedResearch`), so a Continue press must not start anything — it only
- * records that the merchant is done with the screen behind them.
+ * one press meant both "I have seen the brands" and "start searching". A Continue press must not
+ * start anything — it only records that the merchant is done with the screen behind them.
  *
  * `from` is checked rather than assumed so a double-fired click cannot walk two stages, and so a run
  * parked somewhere else is left exactly where it is instead of being dragged into `to`.
@@ -410,53 +409,6 @@ export async function advanceBlockedRun(
 
   if (error) {
     console.error("[db/sizing-runs advanceBlockedRun]", connectionId, to, error);
-    return null;
-  }
-
-  return data ? rowToRun(data) : null;
-}
-
-/**
- * Authorises research for an explicit list of brands and queues the worker to do it.
- *
- * The one way research ever starts. Before this, finishing classification left the run
- * `research`/`pending` and the worker searched every global brand it could find — so a merchant who
- * simply walked forward through the pipeline paid for a bulk pass they never asked for, and had no
- * way to try a single brand first.
- *
- * The scope is written to the row rather than held by the request, because a pass is bounded per
- * tick: a store with twenty brands comes back through the worker many times, and a scope living in
- * the request that started it would be gone by the second tick.
- */
-export async function queueScopedResearch(
-  connectionId: string,
-  brandKeys: readonly string[],
-  options: { force?: boolean } = {}
-): Promise<SizingRunRow | null> {
-  const { data, error } = await db
-    .from("sizing_runs")
-    .update({
-      stage: "research",
-      status: "pending",
-      error: null,
-      research_brand_keys: [...new Set(brandKeys)],
-      research_force: options.force === true,
-      research_current_brand_key: null,
-      // Recorded here because this is the only moment the size of the request is known: the scope
-      // below is drained brand by brand, so nothing downstream can reconstruct what was asked for.
-      phase: "researching",
-      phase_done: 0,
-      phase_total: new Set(brandKeys).size,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("connection_id", connectionId)
-    .eq("kind", "setup")
-    .in("status", LIVE_STATUSES)
-    .select("*")
-    .maybeSingle();
-
-  if (error) {
-    console.error("[db/sizing-runs queueScopedResearch]", connectionId, error);
     return null;
   }
 

@@ -14,7 +14,6 @@ import {
 import { runBrandClassification } from "./classify";
 import { listSizingCoverage } from "@/lib/db/sizing-coverage";
 import { UNKNOWN_BRAND_KEY } from "./keys";
-import { runChartResearch } from "./research";
 import { runSizingScan } from "./scan";
 import { loadSizingResolutionContext, resolveProductChart } from "./product-chart";
 import { runDeltaScan } from "@/lib/sync/delta-scan";
@@ -170,9 +169,8 @@ async function advanceRun(run: SizingRunRow): Promise<SizingPassResult> {
             `Brand discovery left ${unanswered.size} brand(s) unclassified. Rescan the catalog to classify them again.`
           );
         }
-        // `blocked` means waiting on the merchant, which is exactly right here: the next step spends
-        // money on chart research, so it happens when they ask for a brand on Stage 4, not before.
-        // The empty scope is what enforces that — see the research case below.
+        // `blocked` means waiting on the merchant: Stage 4 shows the shared registry's charts and
+        // Continue moves on.
         await updateSizingRun(run.id, {
           stage: "research",
           status: "blocked",
@@ -185,92 +183,20 @@ async function advanceRun(run: SizingRunRow): Promise<SizingPassResult> {
       }
 
       case "research": {
-        // The gate that stops research being automatic. Reaching this stage used to be enough to
-        // start searching every global brand in the catalog; now a brand is only searched because a
-        // merchant named it, and an empty scope parks rather than inventing one. It is also what
-        // stops a legacy bulk pass, claimed before this change, from picking up a second brand: it
-        // finishes the brand it is inside and finds nothing authorised on its next tick.
-        if (run.researchBrandKeys.length === 0) {
-          await updateSizingRun(run.id, {
-            status: "blocked",
-            researchCurrentBrandKey: null,
-            phase: null,
-            phaseDone: null,
-            phaseTotal: null,
-            error: null,
-          });
-          return { ...base, outcome: "skipped" };
-        }
-
-        // `phaseTotal` is the whole request, set once when it was made; `researchBrandKeys` is what is
-        // still owed. Their difference is what earlier ticks already finished, so progress accumulates
-        // across ticks instead of restarting at zero on each one. The fallback covers a pass claimed
-        // before this stage counted anything.
-        const scopeTotal = run.phaseTotal ?? run.researchBrandKeys.length;
-        const doneBefore = Math.max(scopeTotal - run.researchBrandKeys.length, 0);
-        let startedThisTick = 0;
-
-        const result = await runChartResearch(connection, {
-          brandKeys: run.researchBrandKeys,
-          force: run.researchForce,
-          // Written before the search rather than after, so Stage 4 can name the brand it is inside
-          // for the several minutes that search takes instead of showing a blank queue.
-          onBrandStart: async (brandKey) => {
-            await updateSizingRun(run.id, {
-              researchCurrentBrandKey: brandKey,
-              phase: "researching",
-              phaseTotal: scopeTotal,
-              phaseDone: doneBefore + startedThisTick,
-            });
-            startedThisTick += 1;
-          },
-        });
-        console.log(
-          `[sizing jobs] researched ${result.brandsConsidered} brand(s) for ${connection.id}: ` +
-            `${result.written} chart(s) written, ${result.reused} reused, ${result.notFound} not found ` +
-            `(${result.demoted} reclassified private), ` +
-            `${result.categoriesNotCovered} categor(y/ies) not covered, ${result.failed} failed, ` +
-            `${result.tablesRejected} table(s) rejected, ${result.brandsRemaining} brand(s) left`
-        );
-
-        // Research is bounded per tick, so a Generate All over a long brand tail comes back here
-        // several times. The scope is narrowed to what is still owed rather than left as it was: that
-        // is what makes each tick's cost predictable, and what makes the work survivable on a platform
-        // that caps a request at five minutes — a tick either finishes a brand or loses only that one.
-        if (result.remainingBrandKeys.length > 0) {
-          await updateSizingRun(run.id, {
-            stage: "research",
-            status: "pending",
-            error: null,
-            researchBrandKeys: result.remainingBrandKeys,
-            researchCurrentBrandKey: null,
-            // Total stays; only what is done moves. Recomputed from the new scope so a brand the tick
-            // finished counts even if it was the last thing the tick managed.
-            phase: "researching",
-            phaseTotal: scopeTotal,
-            phaseDone: Math.max(scopeTotal - result.remainingBrandKeys.length, 0),
-          });
-          return { ...base, outcome: "advanced" };
-        }
-
-        // Back to waiting on the merchant at the same stage, with the authorisation spent. Stage 4 is
-        // now a screen they stay on — generating one brand at a time, reviewing what came back — so
-        // finishing a request must return them to it rather than move the pipeline on. Continue is
-        // what advances to `assign`.
+        // Stage 4 waits on the merchant. Global charts come only from the verified shared registry
+        // (`npm run sizing:seed`), so there is nothing for the worker to do here; Continue is what
+        // advances to `assign`.
         await updateSizingRun(run.id, {
-          stage: "research",
           status: "blocked",
-          error: null,
           researchBrandKeys: [],
           researchCurrentBrandKey: null,
           researchForce: false,
-          // Cleared for the same reason the scan clears its own: a phase left on a parked row describes
-          // work that is no longer happening, and Stage 4 would keep a progress bar on screen at rest.
           phase: null,
           phaseDone: null,
           phaseTotal: null,
+          error: null,
         });
-        return { ...base, outcome: "advanced" };
+        return { ...base, outcome: "skipped" };
       }
 
       case "assign":

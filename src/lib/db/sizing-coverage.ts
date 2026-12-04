@@ -416,37 +416,6 @@ export async function setBrandType(
 }
 
 /**
- * Puts research outcomes back to `pending` so a re-run treats those rows as unanswered.
- *
- * Needed because every other reader treats a recorded outcome as settled: a row marked `not_found`
- * shows the merchant a hand-fill gap rather than a brand still worth searching for. Without this, a
- * re-run after fixing extraction would repeat the previous verdict on every row it did not manage
- * to change.
- *
- * Scoped to a brand list, or the whole connection when none is given, so a merchant can retry one
- * stubborn brand without discarding what the rest of the pass already established.
- */
-export async function resetResearchOutcomes(connectionId: string, brandKeys?: string[]): Promise<boolean> {
-  if (brandKeys && brandKeys.length === 0) return true;
-
-  let query = db
-    .from("sizing_coverage")
-    .update({ research_status: "pending", research_note: null, updated_at: new Date().toISOString() })
-    .eq("connection_id", connectionId);
-
-  if (brandKeys) query = query.in("brand_key", brandKeys);
-
-  const { error } = await query;
-  forgetSizingCoverage(connectionId);
-  if (error) {
-    console.error("[db/sizing-coverage resetResearchOutcomes]", connectionId, error);
-    return false;
-  }
-
-  return true;
-}
-
-/**
  * Records what research concluded about specific categories of one brand.
  *
  * Scoped to a category list rather than the whole brand, because one brand's outcome is genuinely

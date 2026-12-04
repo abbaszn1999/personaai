@@ -17,7 +17,7 @@
 | Generic chatbots invent products/prices | Stylist is grounded in a catalog search; hard rules enforce constraints | `src/lib/agents/wearable/persona/skills/guardrails.md`, `hard-rules.ts` |
 | Try-on tools live in an iframe, can't touch the cart | Same-page Shadow DOM widget + native cart APIs | `widget/src/main.tsx`, `src/lib/shopify/ajax-cart-client.ts` |
 | Merchants can't prove ROI of AI tools | Attributed-sales ledger, funnel, ROI per $ spent | `src/lib/db/analytics.ts`, `src/lib/attribution/*` |
-| Size charts are tedious to build | AI-assisted research + a shared registry for global brands | `src/lib/sizing/research.ts`, `src/lib/sizing/seeds/**` |
+| Size charts are tedious to build | Hand-verified global brand charts in a shared registry | `src/lib/sizing/seeds/**`, `scripts/seed-sizing-charts.ts` |
 
 ## 3. Architecture at a glance
 

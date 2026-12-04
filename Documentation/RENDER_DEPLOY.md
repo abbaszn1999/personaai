@@ -77,9 +77,8 @@ OPENAI_IMAGE_QUALITY=medium      # low | medium | high | auto
 OPENAI_IMAGE_COMPLEXITY=low      # low | medium | high (OpenAI recommends low for edits)
 OPENAI_IMAGE_SIZE=1024x1536      # padded to 3:4 after rendering
 
-# Sizing chart research (OpenAI), also the Fast image engine's key
+# The Fast image engine's key
 OPENAI_API_KEY=...              # same as local
-SIZING_RESEARCH_MODEL=...       # same as local
 
 # Catalog search (Google Retail API)
 ACS_CLIENT_EMAIL=...            # same as local

@@ -231,10 +231,12 @@ part of that unique key, so names such as `Boys General` and `Girls General` mus
 
 Fit classes such as Tall, Petite, Long, Big & Tall, Plus, Slim, or Regular describe a body block,
 not a taxonomy leaf. They must still be inventoried and transcribed when officially published.
-Their applicability metadata must name the fit class, and the resolver must have an explicit signal
-that can choose them before they may claim a shared garment leaf. Until that selector exists, retain
-the chart in the manifest as `blocked` rather than omitting the official table or pretending the base
-chart covers it.
+Publish each one as its own chart whose `applicability.fitClass` names the fit (`Petite`, `Tall`,
+`Plus`, `Curve`, `Maternity`, `Long`, `Big & Tall`...), claiming the leaves its heading governs, as
+the Tom Tailor Plus and Long charts do. The resolver only selects a fit-class chart for a product that
+carries the same fit class, and a product without one never reaches it, so publishing these tables
+cannot displace the base chart. Never let the base chart stand in for a fit line, and never omit an
+official fit table because no current product is flagged with that fit yet.
 
 ## 7. Every chart-row field
 
@@ -282,7 +284,7 @@ the same number of entries as `sizes`.
 10. Preserve source errors or withhold the affected row/table. Never silently repair a probable typo.
 11. Map each table to explicit Persona leaves. Every claim needs heading evidence or separately
     recorded official brand evidence; body similarity alone is not evidence.
-12. Audit all six departments, five categories, 214 standard leaves, custom-leaf policy, and every
+12. Audit all six departments, five categories, 155 standard leaves, custom-leaf policy, and every
     specialist family even when the current merchant has no SKU there.
 13. Compare every current catalog raw size system and token with the extracted row labels. Catalog
     replay discovers missing aliases and variants; it never authorizes invented conversions.
@@ -440,6 +442,24 @@ Complete every row before transcription. Record `found`, `not published`, `inacc
 
 Third-party retailers, marketplaces, conversion blogs, search snippets, and competitor charts are
 discovery leads only. Their values cannot be published as official brand data.
+
+### Third-party reference exception
+
+A third-party table may be published only when **all** of the following hold:
+
+1. Every official source class above was searched and recorded, and the brand publishes no usable
+   body-measurement table for that audience and garment family (or the official one is permanently
+   inaccessible with no archived official copy).
+2. The third-party table is explicitly presented as this brand's own size chart, not a generic or
+   regional conversion, and it is a body-measurement table.
+3. It is corroborated: the labels match the brand's real sellable sizes, and its values agree with a
+   second independent source or with the brand's own adjacent official tables (for example the
+   brand's other audience, or the same table on an official regional site that only lacks one column).
+4. The researcher is certain it is correct. Any doubt means the leaf stays an explicit gap.
+
+Such a chart keeps the third-party URL as `sourceUrl`, sets `sourceVerification.evidenceLocator` to
+start with `THIRD-PARTY REFERENCE:` followed by the corroboration, and records in `notes` which
+official sources were checked and why none could be used. It never replaces an official table.
 
 ### Audiences and life stages
 

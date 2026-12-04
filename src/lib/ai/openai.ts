@@ -13,19 +13,6 @@ export class OpenAiApiError extends Error {
   }
 }
 
-/**
- * The platform's own key, mirroring `getPlatformGeminiClient()` in `lib/ai/gemini.ts`. Its only
- * caller is chart research (`src/lib/sizing/research.ts`) — a merchant should not need their own
- * OpenAI key just for Persona to look up a public Nike size guide.
- */
-export function getPlatformOpenAiKey(): string {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    throw new OpenAiApiError("OpenAI API key is not configured (OPENAI_API_KEY).");
-  }
-  return apiKey;
-}
-
 export interface ToolCall {
   id: string;
   type: "function";
@@ -46,8 +33,8 @@ export interface FunctionToolDefinition {
 /** The Responses API's hosted web-search tool: OpenAI runs the search and feeds results back into
  *  the same turn, so unlike a `function` tool this app never sees or handles the call itself — it
  *  only shows up as `web_search_call` items in `output`, which {@link extractOutputText} ignores in
- *  favor of the final message that already incorporates them. Used only by Phase 4's chart finder
- *  (`src/lib/sizing/research.ts`), which is why this stays a union member rather than its own param. */
+ *  favor of the final message that already incorporates them. Kept as a union member rather than its
+ *  own param. */
 export interface WebSearchToolDefinition {
   type: "web_search";
 }
@@ -213,9 +200,8 @@ function buildRequestBody(
 /**
  * Non-streamed Responses API call with optional tool/function calling — used for every
  * round of an agent loop except the final answer-only turn (see {@link streamChatCompletion}).
- * Takes the caller's key as a parameter rather than reading one itself — usually a merchant's
- * already-decrypted BYO key (mirrors the Shopify/WordPress credential pattern), but Phase 4's chart
- * research passes `getPlatformOpenAiKey()` instead, since that call is paid for by the platform.
+ * Takes the caller's key as a parameter rather than reading one itself — a merchant's
+ * already-decrypted BYO key (mirrors the Shopify/WordPress credential pattern).
  */
 export async function createChatCompletion(
   apiKey: string,

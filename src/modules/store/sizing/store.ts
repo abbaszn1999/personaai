@@ -187,17 +187,6 @@ export interface SizingUiState {
   chartsError: string | null;
   chartsLoaded: boolean;
   loadCharts: (options?: { force?: boolean }) => Promise<void>;
-  /**
-   * Asks the server to research one brand, or every brand still outstanding.
-   *
-   * The only way research starts. It used to start by itself when the merchant left stage 3, which
-   * bought a bulk pass over the whole catalog on a click that read as navigation. `force` is
-   * Regenerate: search a brand again even though it already holds a chart.
-   */
-  startResearch: (options?: { brandKey?: string; force?: boolean }) => Promise<void>;
-  /** The brand whose Generate request is in flight, or `"__all__"` for Generate All. Null when idle.
-   *  Held per brand so one row's spinner does not disable every other row's button. */
-  researchStarting: string | null;
 
   // ─── Stage 4: manual chart entry (doc Part 4) ──────────────────────────────
   /** The gap being hand-filled, or the researched chart being forked. Null when the modal is shut. */
@@ -579,40 +568,6 @@ const sizingStore = create<SizingUiState>((set, get) => ({
       });
     } catch {
       set({ chartsError: "Could not reach the server", chartsLoading: false });
-    }
-  },
-
-  researchStarting: null,
-
-  startResearch: async (options) => {
-    if (get().researchStarting !== null) return;
-    set({ chartsError: null, researchStarting: options?.brandKey ?? "__all__" });
-
-    try {
-      const res = await fetch("/api/store-connection/sizing/research", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...(options?.brandKey ? { brandKey: options.brandKey } : {}),
-          ...(options?.force ? { force: true } : {}),
-        }),
-      });
-      const data = (await res.json()) as { error?: string };
-
-      if (!res.ok) {
-        set({ chartsError: data.error ?? "Could not start chart research", researchStarting: null });
-        return;
-      }
-
-      // The queued run is what the stage reads to show its Queued and Researching rows, so the poll
-      // has to restart before the flag clears — otherwise the table reads as idle for one interval,
-      // which is indistinguishable from the request having done nothing. The brand rows come from the
-      // charts endpoint, which joins against that same scope.
-      await get().loadRun();
-      await get().loadCharts({ force: true });
-      set({ researchStarting: null });
-    } catch {
-      set({ chartsError: "Could not reach the server", researchStarting: null });
     }
   },
 
