@@ -128,18 +128,23 @@ export async function getRawProducts(
       // Kept slice by slice: a 54,000-product store is ~540 throttled requests, and keeping nothing
       // until the last one answered meant one exhausted retry threw the whole read away and the next
       // attempt started again from the first product. Now a failure resumes where it stopped.
-      for (let start = 0; start < missing.length; start += FETCH_SLICE_SIZE) {
-        const slice = missing.slice(start, start + FETCH_SLICE_SIZE);
-        const fetched = await pager.fetchByIds(slice);
-        const fetchedAt = Date.now();
-        const returned = new Set<string>();
-        for (const raw of fetched) {
-          returned.add(raw.externalId);
-          slot.products.set(raw.externalId, { raw, fetchedAt });
+      // Saved once, after the loop: each save serializes every product held, and doing that per
+      // slice on a large store repeated a several-hundred-megabyte copy while the read was running.
+      try {
+        for (let start = 0; start < missing.length; start += FETCH_SLICE_SIZE) {
+          const slice = missing.slice(start, start + FETCH_SLICE_SIZE);
+          const fetched = await pager.fetchByIds(slice);
+          const fetchedAt = Date.now();
+          const returned = new Set<string>();
+          for (const raw of fetched) {
+            returned.add(raw.externalId);
+            slot.products.set(raw.externalId, { raw, fetchedAt });
+          }
+          for (const id of slice) {
+            if (!returned.has(id)) slot.products.set(id, { raw: null, fetchedAt });
+          }
         }
-        for (const id of slice) {
-          if (!returned.has(id)) slot.products.set(id, { raw: null, fetchedAt });
-        }
+      } finally {
         scheduleSave(connection.id, slot);
       }
     }
