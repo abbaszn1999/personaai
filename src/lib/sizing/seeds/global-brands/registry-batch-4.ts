@@ -1,0 +1,38 @@
+import type { BrandSeed } from "../build";
+import { TOUCHE_PRIVE } from "./touche-prive";
+import { LYLE_SCOTT } from "./lyle-scott";
+import { GILDAN } from "./gildan";
+import { BO_TEE } from "./bo-tee";
+import { CREW_CLOTHING } from "./crew-clothing";
+import { CASABLANCA } from "./casablanca";
+import { PREMIER } from "./premier";
+import { FARAH } from "./farah";
+import { JESSIE_AND_JAMES } from "./jessie-and-james";
+import { NEEDLE_THREAD } from "./needle-thread";
+import { BELLA_CANVAS } from "./bella-canvas";
+import { STORMTECH } from "./stormtech";
+import { KARIBAN } from "./kariban";
+import { MONNALISA } from "./monnalisa";
+import { MOON_BOOT } from "./moon-boot";
+import { HUSH_PUPPIES } from "./hush-puppies";
+import { TOMS } from "./toms";
+import { HOFF } from "./hoff";
+import { WRANGLER } from "./wrangler";
+import { CROCS } from "./crocs";
+import { ON_RUNNING } from "./on-running";
+import { ANOTHER_GIRL } from "./another-girl";
+import { KINGS_WILL_DREAM } from "./kings-will-dream";
+import { NAPAPIJRI } from "./napapijri";
+import { TAMARIS } from "./tamaris";
+import { AMERICAN_VINTAGE } from "./american-vintage";
+import { CASTORE } from "./castore";
+import { DIADORA } from "./diadora";
+import { QUIKSILVER } from "./quiksilver";
+import { VEJA } from "./veja";
+import { HOTIC } from "./hotic";
+import { DKNY } from "./dkny";
+import { FRONT_ROW } from "./front-row";
+import { ROLY } from "./roly";
+
+/** Brands added by parallel extraction worker 4 (merged into EXTRACTED_BRANDS by registry.ts). */
+export const BATCH_4: BrandSeed[] = [TOUCHE_PRIVE, LYLE_SCOTT, GILDAN, BO_TEE, CREW_CLOTHING, CASABLANCA, PREMIER, FARAH, JESSIE_AND_JAMES, NEEDLE_THREAD, BELLA_CANVAS, STORMTECH, KARIBAN, MONNALISA, MOON_BOOT, HUSH_PUPPIES, TOMS, HOFF, WRANGLER, CROCS, ON_RUNNING, ANOTHER_GIRL, KINGS_WILL_DREAM, NAPAPIJRI, TAMARIS, AMERICAN_VINTAGE, CASTORE, DIADORA, QUIKSILVER, VEJA, HOTIC, DKNY, FRONT_ROW, ROLY];

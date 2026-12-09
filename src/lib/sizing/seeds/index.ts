@@ -3,6 +3,8 @@ import { TOMMY_HILFIGER_KIDS_SEED } from "./global-brands/tommy-hilfiger-kids";
 import { PENTI_SEED } from "./global-brands/penti";
 import { TOM_TAILOR_SEED } from "./global-brands/tom-tailor";
 import { XINT_SEED } from "./global-brands/xint";
+import { EXTRACTED_BRANDS } from "./global-brands/registry";
+import type { CoverageAudit } from "./build";
 import type { SeedChart } from "./types";
 import {
   manifestFromSeed,
@@ -46,13 +48,20 @@ export const CHART_SEEDS: Record<string, SeedChart[]> = {
   penti: enriched(PENTI_SEED),
   tom_tailor: enriched(TOM_TAILOR_SEED),
   xint: enriched(XINT_SEED),
+  ...Object.fromEntries(EXTRACTED_BRANDS.map((brand) => [brand.brandKey, enriched(brand.charts)])),
 };
+
+/** Coverage audits carried by per-brand seed files (the older four brands keep theirs in the test). */
+export const SEED_COVERAGE_AUDITS: Record<string, CoverageAudit> = Object.fromEntries(
+  EXTRACTED_BRANDS.map((brand) => [brand.brandKey, brand.audit]),
+);
 
 /**
  * Official tables that exist on a brand's source but cannot be stored as charts. Listed so the
  * inventory is the whole source, not just what happened to be transcribed.
  */
 const UNMODELLED_SOURCE_TABLES: Record<string, BrandSourceManifest["tables"]> = {
+  ...Object.fromEntries(EXTRACTED_BRANDS.map((brand) => [brand.brandKey, brand.unmodelledTables ?? []])),
   tom_tailor: [
     {
       sourceTableId: "belts",

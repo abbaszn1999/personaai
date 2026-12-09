@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allSeedCharts, CHART_SEEDS, GLOBAL_BRAND_MANIFESTS } from "./index";
+import { allSeedCharts, CHART_SEEDS, GLOBAL_BRAND_MANIFESTS, SEED_COVERAGE_AUDITS } from "./index";
 import {
   allowedAliasKeys,
   aliasLabels,
@@ -505,11 +505,28 @@ const UNSUPPORTED_DEPARTMENTS: Record<string, string[]> = {
 };
 
 describe("seed leaf coverage is either claimed or an explicitly documented gap", () => {
+  it("gives every per-brand gap and unsupported department a reason", () => {
+    for (const [brandKey, audit] of Object.entries(SEED_COVERAGE_AUDITS)) {
+      for (const entry of [...audit.gaps, ...audit.unsupportedDepartments]) {
+        expect(entry.reason.trim().length, `${brandKey}: an audit entry has no reason`).toBeGreaterThan(20);
+      }
+      const gapLeaves = audit.gaps.flatMap((gap) => gap.leaves);
+      expect(new Set(gapLeaves).size, `${brandKey} lists a gap leaf twice`).toBe(gapLeaves.length);
+    }
+  });
+
   it("audits every department and claims every supported leaf or documents why not", () => {
     for (const [brandKey, brandCharts] of Object.entries(CHART_SEEDS)) {
+      const audit = SEED_COVERAGE_AUDITS[brandKey];
       const claimed = new Set(brandCharts.flatMap((chart) => chart.coversLeaves));
-      const allowed = new Set(ALLOWED_GAPS[brandKey] ?? []);
-      const unsupportedDepartments = new Set(UNSUPPORTED_DEPARTMENTS[brandKey] ?? []);
+      const allowed = new Set([
+        ...(ALLOWED_GAPS[brandKey] ?? []),
+        ...(audit?.gaps.flatMap((gap) => gap.leaves) ?? []),
+      ]);
+      const unsupportedDepartments = new Set<string>([
+        ...(UNSUPPORTED_DEPARTMENTS[brandKey] ?? []),
+        ...(audit?.unsupportedDepartments.flatMap((entry) => entry.departments) ?? []),
+      ]);
 
       for (const dept of PERSONA_DEPARTMENTS) {
         const departmentLeaves = PERSONA_CATEGORIES.flatMap((cat) => leafKeysFor(dept.id, cat.id));
