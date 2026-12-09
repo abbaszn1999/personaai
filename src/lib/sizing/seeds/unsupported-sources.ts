@@ -70,6 +70,21 @@ export const UNSUPPORTED_SOURCES: UnsupportedSourceState[] = [
     ),
   ),
 
+  // Emporio Armani ----------------------------------------------------------------------------
+  {
+    ...state(
+      "emporio_armani",
+      "men:top:t-shirt",
+      "armani.com's men's T-shirt table (EA_M_36_T-SHIRTS) prints jeans waist/hip values (with inch figures) on its XXS, XS and S rows instead of shoulders/chest, so those rows are withheld; M-3XL are stored.",
+      {
+        labels: ["XXS", "XS", "S"],
+        evidenceUrl: "https://www.armani.com/en-gb/emporio-armani/regular-fit-t-shirts-cod-EM008344-AF10761-UB118/",
+      },
+    ),
+    missingFields: ["chest"],
+    verifiedAt: "2026-12-09",
+  },
+
   // Penti -----------------------------------------------------------------------------------
   ...[
     "women:footwear:sock",

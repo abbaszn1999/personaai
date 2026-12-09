@@ -1,3 +1,4 @@
+import type { SourceVerification } from "@/lib/sizing/chart-schema";
 import { exact, rowsFromColumns, type SeedChart } from "../types";
 
 /**
@@ -62,6 +63,40 @@ const SWIM_HIP = [
   [100, 104],
   [106, 110],
 ] as const;
+
+/**
+ * Penti's men's table, "Erkek Grubu Beden Ölçüleri" (Men's Group Size Measurements), is an image in the
+ * "Bedenimi Bul" size modal (#modal-size-chart) of the brand's Turkish product pages. The same table is
+ * served as erkekbedentablosu.png on men's T-shirt and pajama-set pages and as
+ * Erkek-Grubu-Beden-Ölçüleri.png on men's swim-short pages (captured 2026-12-09). Labels print as
+ * "XS-46" ... "XXXL-58"; every cell is one number in cm. The swim-short modal also carries an
+ * "Erkek Boxer - Slip" table, which is underwear and is not stored.
+ */
+const MEN_TABLE_ID = "men-group-size-measurements";
+const MEN_TITLE = "Erkek Grubu Beden Ölçüleri (Men Group Size Measurements)";
+const MEN_TSHIRT_URL = "https://www.penti.com/tr/p/PL6NEB5J24IY-WT3";
+const MEN_SWIM_URL = "https://www.penti.com/tr/p/PLN49Q5O26IY-MIX";
+const MEN_PAJAMA_URL = "https://www.penti.com/tr/p/PHCQ7P2B26SK-IML";
+const MEN_VERIFICATION: SourceVerification = {
+  verifiedAt: "2026-12-09",
+  status: "verified",
+  locale: "tr-TR",
+  evidenceLocator:
+    "penti.com/tr PDP #modal-size-chart (Bedenimi Bul) image: erkekbedentablosu.png on T-shirts PL6NEB5J24IY-WT3, PLSSI1BS24IY-GE6, PLQFMTOC24SK-AR23 and pajama sets PHCQ7P2B26SK-IML, PH29UJM626SK-MIX; Erkek-Grubu-Beden-l-leri.png on swim shorts PLN49Q5O26IY-MIX, PL31KZ0V26IY-MIX, PLAJQRMJ25IY-GRD",
+  snapshotHash:
+    "sha256 erkekbedentablosu.png d5725e7ca64a0eb7d2ae1cff0f97350f43ea2d2b4e54395991bfe699b8c806b2; Erkek-Grubu-Beden-l-leri.png cd9e807d91210350637b65f63905ebfa698a7835276fc2a465e0274acb0153f1",
+};
+const MEN_SIZES = ["XS", "S", "M", "L", "XL", "XXL", "XXXL"] as const;
+const MEN_NUMERIC = ["46", "48", "50", "52", "54", "56", "58"] as const;
+const MEN_CHEST = [92, 96, 100, 104, 108, 112, 116] as const;
+const MEN_WAIST = [82, 86, 90, 94, 98, 102, 106] as const;
+const MEN_HIP = [96, 100, 104, 108, 112, 116, 120] as const;
+const MEN_INSEAM = [84, 84, 84, 84, 84, 84, 84] as const;
+const MEN_NOTES = [
+  "Labels print as combined alpha-numeric (XS-46 ... XXXL-58); the numeric half is kept as a parallel label on the same row.",
+  "Every cell is a single published number in cm, so rows are point values.",
+  "Scope follows the pages that carry the table: men's T-shirts (sold under İç Giyim > Atlet), swim shorts and pajama sets.",
+];
 
 const APPAREL_NOTES = [
   "The official product-page table's malformed scraped hip/bottom columns are omitted; no bounds are inferred from them.",
@@ -371,22 +406,62 @@ export const PENTI_SEED: SeedChart[] = [
   },
   {
     brandKey: BRAND,
-    sourceTableId: "dresses-men-pajamas",
+    sourceTableId: MEN_TABLE_ID,
+    sizingCategory: "tops",
+    variantName: "Men General",
+    coversLeaves: ["men:top:t-shirt"],
+    audience: "mens",
+    sourceTitle: MEN_TITLE,
+    sourceUrl: MEN_TSHIRT_URL,
+    decidingMeasurements: ["chest", "waist"],
+    sourceVerification: MEN_VERIFICATION,
+    sourcePublishesPointValues: true,
+    chartRows: rowsFromColumns({
+      sizes: MEN_SIZES,
+      aliases: { numeric: MEN_NUMERIC },
+      bounds: { chest: exact(MEN_CHEST), waist: exact(MEN_WAIST) },
+    }),
+    notes: MEN_NOTES,
+  },
+  {
+    brandKey: BRAND,
+    sourceTableId: MEN_TABLE_ID,
+    sizingCategory: "bottoms",
+    variantName: "Men General",
+    coversLeaves: ["men:bottom:swim-short"],
+    audience: "mens",
+    sourceTitle: MEN_TITLE,
+    sourceUrl: MEN_SWIM_URL,
+    decidingMeasurements: ["waist", "hip"],
+    sourceVerification: MEN_VERIFICATION,
+    sourcePublishesPointValues: true,
+    chartRows: rowsFromColumns({
+      sizes: MEN_SIZES,
+      aliases: { numeric: MEN_NUMERIC },
+      bounds: { waist: exact(MEN_WAIST), hip: exact(MEN_HIP), inseam: exact(MEN_INSEAM) },
+    }),
+    notes: MEN_NOTES,
+  },
+  {
+    brandKey: BRAND,
+    sourceTableId: MEN_TABLE_ID,
     sizingCategory: "dresses",
     variantName: "Men Pajamas",
     coversLeaves: ["men:full-body:sleepwear-set"],
     audience: "mens",
-    sourceTitle: "Penti Pajamas (male)",
-    sourceUrl: "https://www.looksize.com/brand-size-chart/penti",
+    sourceTitle: MEN_TITLE,
+    sourceUrl: MEN_PAJAMA_URL,
     decidingMeasurements: ["chest", "waist", "hip"],
+    sourceVerification: MEN_VERIFICATION,
     sourcePublishesPointValues: true,
     chartRows: rowsFromColumns({
-      sizes: ["XS", "S", "M", "L", "XL", "2XL", "3XL"],
-      bounds: {
-        chest: exact([92, 96, 100, 104, 108, 112, 116]),
-        waist: exact([82, 86, 90, 94, 98, 102, 106]),
-        hip: exact([96, 100, 104, 108, 112, 116, 120]),
-      },
+      sizes: MEN_SIZES,
+      aliases: { numeric: MEN_NUMERIC },
+      bounds: { chest: exact(MEN_CHEST), waist: exact(MEN_WAIST), hip: exact(MEN_HIP) },
     }),
+    notes: [
+      ...MEN_NOTES,
+      'Previously sourced from a third-party copy (looksize.com, "Penti Pajamas (male)"); replaced by the identical official table on Penti\'s own pajama-set pages.',
+    ],
   },
 ];

@@ -458,9 +458,10 @@ const ALLOWED_GAPS: Record<string, string[]> = {
     "women:outerwear:activewear-jacket",
     // No foot-length table is published in the cited sources.
     ...leafKeysFor("women", "footwear"),
-    // The only men's table is the pajama table, which sizes sleepwear sets and nothing else.
-    ...leafKeysFor("men", "top"),
-    ...leafKeysFor("men", "bottom"),
+    // The only men's table ("Erkek Grubu Beden Ölçüleri") is served on men's T-shirt, swim-short and
+    // pajama-set pages only; no other men's garment page carries a size table.
+    ...leafKeysFor("men", "top").filter((leaf) => leaf !== "men:top:t-shirt"),
+    ...leafKeysFor("men", "bottom").filter((leaf) => leaf !== "men:bottom:swim-short"),
     "men:full-body:suit",
     "men:full-body:jumpsuit",
     "men:full-body:thobe",
