@@ -38,6 +38,8 @@ interface StoredProducts {
 
 const MAX_CONNECTIONS = 6;
 const SAVE_DELAY_MS = 5_000;
+/** Products read and kept per step: three of the pager's 100-id requests, so its parallel reads stay full. */
+const FETCH_SLICE_SIZE = 300;
 
 function cache(): Map<string, ConnectionProducts> {
   const holder = globalThis as typeof globalThis & { __personaRawProducts?: Map<string, ConnectionProducts> };
@@ -123,17 +125,23 @@ export async function getRawProducts(
   if (missing.length > 0) {
     const pager = options.pager ?? await createCatalogPager(connection);
     if (pager) {
-      const fetched = await pager.fetchByIds(missing);
-      const fetchedAt = Date.now();
-      const returned = new Set<string>();
-      for (const raw of fetched) {
-        returned.add(raw.externalId);
-        slot.products.set(raw.externalId, { raw, fetchedAt });
+      // Kept slice by slice: a 54,000-product store is ~540 throttled requests, and keeping nothing
+      // until the last one answered meant one exhausted retry threw the whole read away and the next
+      // attempt started again from the first product. Now a failure resumes where it stopped.
+      for (let start = 0; start < missing.length; start += FETCH_SLICE_SIZE) {
+        const slice = missing.slice(start, start + FETCH_SLICE_SIZE);
+        const fetched = await pager.fetchByIds(slice);
+        const fetchedAt = Date.now();
+        const returned = new Set<string>();
+        for (const raw of fetched) {
+          returned.add(raw.externalId);
+          slot.products.set(raw.externalId, { raw, fetchedAt });
+        }
+        for (const id of slice) {
+          if (!returned.has(id)) slot.products.set(id, { raw: null, fetchedAt });
+        }
+        scheduleSave(connection.id, slot);
       }
-      for (const id of missing) {
-        if (!returned.has(id)) slot.products.set(id, { raw: null, fetchedAt });
-      }
-      scheduleSave(connection.id, slot);
     }
   }
 

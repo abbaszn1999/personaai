@@ -186,8 +186,8 @@ describe("generated Stage 5 ACS preview", () => {
       limit: 500,
     });
 
-    expect(fetchByIds).toHaveBeenCalledTimes(1);
-    expect((fetchByIds.mock.calls[0][0] as string[]).length).toBe(500);
+    // One pass, kept in slices of 300 so a failure part-way resumes instead of starting over.
+    expect(fetchByIds.mock.calls.map(([ids]) => (ids as string[]).length)).toEqual([300, 200]);
     expect(result.total).toBe(1_000);
     expect(result.pageProductCount).toBe(250);
     expect(result.rows[0].id).toBe("conn_product-1");

@@ -52,6 +52,23 @@ describe("raw product cache", () => {
     expect(fetchByIds).toHaveBeenCalledTimes(2);
   });
 
+  // Production: a 54,000-product preview threw the whole read away when one late request was
+  // throttled out, so every retry started again from the first product.
+  it("keeps what it read before a failure, so the next read resumes instead of starting over", async () => {
+    const ids = Array.from({ length: 700 }, (_, index) => `p-${index}`);
+    fetchByIds
+      .mockImplementationOnce(async (slice: string[]) => slice.map((externalId) => ({ externalId }) as RawCatalogProduct))
+      .mockImplementationOnce(async (slice: string[]) => slice.map((externalId) => ({ externalId }) as RawCatalogProduct))
+      .mockRejectedValueOnce(Object.assign(new Error("throttled"), { throttled: true }));
+
+    await expect(getRawProducts(connection(), ids, { maxAgeMs: 60_000, pager })).rejects.toThrow("throttled");
+    const second = await getRawProducts(connection(), ids, { maxAgeMs: 60_000, pager });
+
+    expect(fetchByIds.mock.calls.map(([slice]) => (slice as string[]).length)).toEqual([300, 300, 100, 100]);
+    expect(fetchByIds.mock.calls[3][0]).toEqual(ids.slice(600));
+    expect(second.size).toBe(700);
+  });
+
   it("remembers a product the store no longer returns instead of asking again", async () => {
     const first = await getRawProducts(connection(), ["gone"], { maxAgeMs: 60_000, pager });
     await getRawProducts(connection(), ["gone"], { maxAgeMs: 60_000, pager });
