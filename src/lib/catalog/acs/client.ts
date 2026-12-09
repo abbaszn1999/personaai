@@ -141,6 +141,54 @@ function productPath(config: ReturnType<typeof getAcsConfig>, productId: string)
 }
 
 /**
+ * Ceiling on `products:import` calls this process starts per minute.
+ *
+ * Google's default quota is 100 product imports per minute per project, and that one project
+ * serves every store, the hourly reconcile and webhook edits alike. The queue drains several
+ * batches at once (see `DRAIN_CONCURRENCY` in process-queue.ts), so without a ceiling of its own a
+ * large publish would run straight into that quota and spend its time in 429 backoff. The default
+ * leaves headroom under 100 for webhook writes and anything else calling the API; a project with a
+ * raised quota sets `ACS_IMPORTS_PER_MINUTE` to match.
+ */
+const DEFAULT_IMPORTS_PER_MINUTE = 60;
+const IMPORT_WINDOW_MS = 60_000;
+
+function importsPerMinute(): number {
+  const configured = Number(process.env.ACS_IMPORTS_PER_MINUTE);
+  return Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_IMPORTS_PER_MINUTE;
+}
+
+/** Start times of the import calls made in the last minute, oldest first. */
+const importStarts: number[] = [];
+/** Callers take slots one at a time, so a burst of parallel batches queues here rather than all
+ *  reading the same free slot. */
+let importSlotQueue: Promise<void> = Promise.resolve();
+
+/** Waits until starting one more import call keeps this process within `importsPerMinute()`. */
+export function acquireImportSlot(): Promise<void> {
+  const slot = importSlotQueue.then(async () => {
+    const limit = importsPerMinute();
+    for (;;) {
+      const now = Date.now();
+      while (importStarts.length > 0 && now - importStarts[0] >= IMPORT_WINDOW_MS) importStarts.shift();
+      if (importStarts.length < limit) {
+        importStarts.push(now);
+        return;
+      }
+      await sleep(importStarts[0] + IMPORT_WINDOW_MS - now);
+    }
+  });
+  importSlotQueue = slot.catch(() => undefined);
+  return slot;
+}
+
+/** Test hook: forgets every recorded import start. */
+export function resetImportSlotsForTests(): void {
+  importStarts.length = 0;
+  importSlotQueue = Promise.resolve();
+}
+
+/**
  * Bulk-imports products in `IMPORT_BATCH_SIZE` chunks. Always `INCREMENTAL` — this app never
  * calls `FULL` reconciliation against the shared catalog, since a `FULL` batch diffs and deletes
  * anything *not* present in it, and a merchant-scoped batch would delete every other merchant's
@@ -160,6 +208,7 @@ export async function importProducts(products: AcsProduct[]): Promise<void> {
       inputConfig: { productInlineSource: { products: batch } },
       reconciliationMode: "INCREMENTAL",
     };
+    await acquireImportSlot();
     const operation = await acsFetch<AcsOperation>(`${branchPath(config)}/products:import`, {
       method: "POST",
       body: JSON.stringify(body),

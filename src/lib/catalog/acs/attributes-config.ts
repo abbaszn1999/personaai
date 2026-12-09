@@ -272,6 +272,22 @@ export async function ensureDynamicAttributeRegistered(
   const key = catalogAttributeKey(attributeName);
   if (registeredDynamicAttributeKeys.has(key) || !isAcsConfigured()) return;
 
+  // Batches import in parallel, so two can meet the same new key at once. One registration is sent
+  // and the other waits on it: two concurrent writes to the same attributes config can be refused
+  // as a conflict, and a 409 here is read as "already registered".
+  const inFlight = registeringDynamicAttributeKeys.get(key);
+  if (inFlight) return inFlight;
+  const registration = registerDynamicAttribute(key, type).finally(() => {
+    registeringDynamicAttributeKeys.delete(key);
+  });
+  registeringDynamicAttributeKeys.set(key, registration);
+  return registration;
+}
+
+/** Registrations being sent right now, by key, so a concurrent caller joins one instead of racing it. */
+const registeringDynamicAttributeKeys = new Map<string, Promise<void>>();
+
+async function registerDynamicAttribute(key: string, type: "TEXTUAL" | "NUMERICAL"): Promise<void> {
   try {
     const token = await getAcsAccessToken();
     const url = `https://retail.googleapis.com/v2/${catalogPath(getAcsConfig())}/attributesConfig:addCatalogAttribute`;

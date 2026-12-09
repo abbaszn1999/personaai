@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { deleteProduct, getProduct, importProducts, patchProduct, searchProducts } from "./client";
+import {
+  acquireImportSlot,
+  deleteProduct,
+  getProduct,
+  importProducts,
+  patchProduct,
+  resetImportSlotsForTests,
+  searchProducts,
+} from "./client";
 import type { AcsProduct } from "./types";
 import { createSessionMeter, type SessionMeter } from "@/lib/billing/session-meter";
 import { ACS_SEARCH_NANOS } from "@/lib/billing/pricing";
@@ -345,5 +353,63 @@ describe("importProducts", () => {
     // ACS already indexed the rest of the batch; failing here would retry and eventually discard
     // hundreds of good products because of one malformed one.
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("rejected 1 product(s)"), ["missing title"]);
+  });
+});
+
+describe("acquireImportSlot", () => {
+  const originalLimit = process.env.ACS_IMPORTS_PER_MINUTE;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetImportSlotsForTests();
+    process.env.ACS_IMPORTS_PER_MINUTE = "2";
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetImportSlotsForTests();
+    if (originalProjectId) process.env.ACS_PROJECT_ID = originalProjectId;
+    else delete process.env.ACS_PROJECT_ID;
+    if (originalLimit) process.env.ACS_IMPORTS_PER_MINUTE = originalLimit;
+    else delete process.env.ACS_IMPORTS_PER_MINUTE;
+  });
+
+  it("holds the call past the per-minute ceiling until the oldest one leaves the window", async () => {
+    const granted: number[] = [];
+    void acquireImportSlot().then(() => granted.push(1));
+    void acquireImportSlot().then(() => granted.push(2));
+    void acquireImportSlot().then(() => granted.push(3));
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(granted).toEqual([1, 2]);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(granted).toEqual([1, 2]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(granted).toEqual([1, 2, 3]);
+  });
+
+  it("takes every import call through the ceiling", async () => {
+    process.env.ACS_PROJECT_ID = "test-project";
+    process.env.ACS_IMPORTS_PER_MINUTE = "1";
+    const fetchSpy = vi
+      .spyOn(global, "fetch")
+      .mockImplementation(async () => json({ name: "projects/p/operations/1", done: true, response: {} }));
+    const products = Array.from({ length: 150 }, (_, index) => ({
+      id: `p-${index}`,
+      title: "Shirt",
+      categories: ["Men"],
+    })) as AcsProduct[];
+
+    const pending = importProducts(products);
+    await vi.advanceTimersByTimeAsync(0);
+    // 150 documents are two import calls; the second waits for the next minute.
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await pending;
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    vi.restoreAllMocks();
   });
 });

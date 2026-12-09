@@ -34,19 +34,50 @@ import {
 } from "@/lib/db/sizing-runs";
 
 /**
- * Parent products claimed per batch.
+ * A batch is sized by the ACS documents it will write, not by a fixed count of parents.
  *
- * One parent can fan out to many ACS VARIANT documents. Keeping this bounded prevents a single
- * queue claim from turning into dozens of sequential 100-document ACS import operations.
+ * `importProducts` sends at most 100 documents per call, and every call costs the same against
+ * ACS's per-minute import quota and about a second of waiting, however full it is. A batch's last
+ * call is usually partly empty, so a fixed 20 parents (about 130 documents for clothing: one full
+ * call and one nearly empty one) spent close to half its calls on very little. Claiming parents in
+ * small steps until the batch holds about `BATCH_TARGET_DOCUMENTS` leaves one partial call in ten.
+ * It also keeps a batch of parents with hundreds of variants each from growing past the target:
+ * the claim stops at the first step that reaches it.
  */
-const BATCH_SIZE = 20;
+const BATCH_TARGET_DOCUMENTS = 1_000;
+const CLAIM_STEP = 10;
+const BATCH_MAX_PARENTS = 150;
+
+/** The documents one queued product will write: its PRIMARY plus a VARIANT per variant. */
+function estimatedDocuments(message: QueuedMessage): number {
+  return 1 + (message.body.product?.variants?.length ?? 0);
+}
 
 /**
- * Three ACS import polling windows for the current store's largest 20-parent batch, plus overhead.
- * The previous 120-second lease could expire while variant documents were still importing, letting
- * an overlapping worker claim and import the same parents again.
+ * How long a claimed batch stays hidden from other readers.
+ *
+ * Must outlast the batch's imports, or an overlapping lane claims and imports the same parents
+ * again. A batch's import calls also wait for slots under the per-minute import ceiling (see
+ * `acquireImportSlot`), which several lanes share, so this allows for a full batch of parents with
+ * many variants each arriving while the ceiling is saturated.
  */
-const VISIBILITY_SECONDS = 300;
+const VISIBILITY_SECONDS = 900;
+
+/**
+ * Batches drained at once by one invocation.
+ *
+ * Each batch is a run of sequential import calls, and a lane spends most of its time waiting on
+ * ACS to finish one. Several lanes keep the import quota busy instead. Different lanes always hold
+ * different parents (a claimed message is invisible to every other reader), and a parent's PRIMARY
+ * and VARIANT documents stay in one lane, in order. `acquireImportSlot` keeps the lanes together
+ * under the import quota, so raising this adds no 429s, only parallelism up to that ceiling.
+ */
+const DEFAULT_DRAIN_CONCURRENCY = 3;
+
+function drainConcurrency(): number {
+  const configured = Number(process.env.CATALOG_DRAIN_CONCURRENCY);
+  return Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_DRAIN_CONCURRENCY;
+}
 
 /** In-flight `source_category_ids` lookups per batch (see `fetchExistingAcsSourceCategoryIds`).
  *  These are plain ACS reads, not paid model calls, so this is sized for round-trip parallelism
@@ -91,27 +122,32 @@ export async function drainCatalogQueue(): Promise<DrainResult> {
 
   // Keep claiming batches until the queue empties or the budget runs out. One batch per
   // invocation would make a 20,000-product backfill take far longer than it needs to at any
-  // sane schedule; because claimed messages are invisible to other readers, overlapping
-  // invocations of this route work on disjoint batches rather than duplicating each other.
-  while (Date.now() < deadline) {
-    const batch = await drainOneBatch();
+  // sane schedule; because claimed messages are invisible to other readers, parallel lanes and
+  // overlapping invocations of this route work on disjoint batches rather than duplicating each
+  // other.
+  const lane = async () => {
+    while (Date.now() < deadline) {
+      const batch = await drainOneBatch();
 
-    total.claimed += batch.claimed;
-    total.indexed += batch.indexed;
-    total.failed += batch.failed;
-    total.orphaned += batch.orphaned;
-    total.remaining = batch.remaining;
-    total.batches += 1;
+      total.claimed += batch.claimed;
+      total.indexed += batch.indexed;
+      total.failed += batch.failed;
+      total.orphaned += batch.orphaned;
+      total.remaining = batch.remaining;
+      total.batches += 1;
 
-    // A store's empty queue is what ends its run, not a counter reaching its target — see
-    // `settleFinishedRuns`. Checked after every batch rather than once the whole queue is empty,
-    // so a store finishes when its own work does even while other stores' work keeps draining.
-    // Done here rather than in each caller so the in-process worker and the `pg_cron` route
-    // conclude runs identically.
-    if (batch.claimed > 0) await settleFinishedRuns();
+      // A store's empty queue is what ends its run, not a counter reaching its target — see
+      // `settleFinishedRuns`. Checked after every batch rather than once the whole queue is empty,
+      // so a store finishes when its own work does even while other stores' work keeps draining.
+      // Done here rather than in each caller so the in-process worker and the `pg_cron` route
+      // conclude runs identically.
+      if (batch.claimed > 0) await settleFinishedRuns();
 
-    if (batch.claimed === 0) break;
-  }
+      // This lane found nothing to claim; the others finish what they already hold.
+      if (batch.claimed === 0) break;
+    }
+  };
+  await Promise.all(Array.from({ length: drainConcurrency() }, lane));
 
   // The last claim found nothing, so nothing above has looked at a run that finished while the
   // queue was already empty (a reconcile that enqueued nothing, a recovery after a restart).
@@ -135,7 +171,32 @@ export async function drainCatalogQueue(): Promise<DrainResult> {
  * stores' work does not matter: the queue is shared, and one store's backlog must not hold another
  * store's run open.
  */
-export async function settleFinishedRuns(): Promise<number> {
+export function settleFinishedRuns(): Promise<number> {
+  // Lanes finish batches at the same moment, and two passes settling one store at once would each
+  // complete its run and each start the stale-document sweep. One pass runs at a time; a call that
+  // arrives during one gets a fresh pass straight after it, so nothing that finished meanwhile is
+  // missed.
+  if (settling) {
+    settleAgain = true;
+    return settling;
+  }
+  settling = (async () => {
+    let settled = 0;
+    do {
+      settleAgain = false;
+      settled += await settleFinishedRunsOnce();
+    } while (settleAgain);
+    return settled;
+  })().finally(() => {
+    settling = null;
+  });
+  return settling;
+}
+
+let settling: Promise<number> | null = null;
+let settleAgain = false;
+
+async function settleFinishedRunsOnce(): Promise<number> {
   const [running, publishingRuns] = await Promise.all([
     listConnectionsBySyncStatus("indexing"),
     listActivePublishingSizingRuns(),
@@ -229,7 +290,17 @@ export async function settleFinishedRuns(): Promise<number> {
 }
 
 async function drainOneBatch(): Promise<Omit<DrainResult, "batches">> {
-  const messages = await readCatalogMessages(BATCH_SIZE, VISIBILITY_SECONDS);
+  const messages: QueuedMessage[] = [];
+  let documents = 0;
+  while (messages.length < BATCH_MAX_PARENTS && documents < BATCH_TARGET_DOCUMENTS) {
+    const step = await readCatalogMessages(
+      Math.min(CLAIM_STEP, BATCH_MAX_PARENTS - messages.length),
+      VISIBILITY_SECONDS,
+    );
+    if (step.length === 0) break;
+    messages.push(...step);
+    documents += step.reduce((sum, message) => sum + estimatedDocuments(message), 0);
+  }
 
   if (messages.length === 0) {
     return { claimed: 0, indexed: 0, failed: 0, remaining: await getCatalogQueueDepth(), orphaned: 0 };
@@ -406,8 +477,32 @@ export function mergeSourceCategories(existing: string[], incoming: string[]): s
  * visibility timeout expired) can double-count once; the UI-facing progress bar tolerates that
  * far better than a stalled backfill would.
  */
-async function reportProgress(connection: StoreConnectionRow, indexedDelta: number): Promise<void> {
-  if (connection.catalogSyncTotal <= 0 || indexedDelta === 0) return;
+function reportProgress(batchConnection: StoreConnectionRow, indexedDelta: number): Promise<void> {
+  if (batchConnection.catalogSyncTotal <= 0 || indexedDelta === 0) return Promise.resolve();
+
+  // The count is a read-modify-write of the stored progress. Parallel lanes finish batches for the
+  // same store together, and each adding its delta to the value it read when its batch started
+  // would let one lane's write erase another's. So one store's writes run one at a time here, each
+  // re-reading the row the previous one wrote.
+  const previous = progressWrites.get(batchConnection.id) ?? Promise.resolve();
+  const write = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const connection = (await getStoreConnectionById(batchConnection.id)) ?? batchConnection;
+      await writeProgress(connection, indexedDelta);
+    });
+  progressWrites.set(batchConnection.id, write);
+  void write.finally(() => {
+    if (progressWrites.get(batchConnection.id) === write) progressWrites.delete(batchConnection.id);
+  }).catch(() => undefined);
+  return write;
+}
+
+/** The latest progress write per store, which the next one waits behind. */
+const progressWrites = new Map<string, Promise<void>>();
+
+async function writeProgress(connection: StoreConnectionRow, indexedDelta: number): Promise<void> {
+  if (connection.catalogSyncTotal <= 0) return;
 
   const progress = Math.min(connection.catalogSyncProgress + indexedDelta, connection.catalogSyncTotal);
   // Reaching the numeric total is not the terminal condition: overlapping claims can double-count,

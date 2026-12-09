@@ -217,7 +217,7 @@ describe("drainCatalogQueue — completion boundary", () => {
 
     await drainCatalogQueue();
 
-    expect(readCatalogMessages).toHaveBeenCalledWith(20, 300);
+    expect(readCatalogMessages).toHaveBeenCalledWith(10, 900);
     expect(updateCatalogSyncState).toHaveBeenCalledWith(CONNECTION_ID, {
       progress: 10,
       status: "indexing",
@@ -438,5 +438,48 @@ describe("settleFinishedRuns", () => {
     await drainCatalogQueue();
 
     expect(updateCatalogSyncState).toHaveBeenCalledWith(CONNECTION_ID, { status: "ready" });
+  });
+});
+
+describe("drainCatalogQueue — parallel lanes", () => {
+  it("drains several batches at once", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    syncProductsToAcs.mockImplementation(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return true;
+    });
+    readCatalogMessages
+      .mockResolvedValueOnce([message(1, "p-1")])
+      .mockResolvedValueOnce([message(2, "p-2")])
+      .mockResolvedValueOnce([message(3, "p-3")])
+      .mockResolvedValue([]);
+
+    const result = await drainCatalogQueue();
+
+    expect(peak).toBe(3);
+    expect(result).toMatchObject({ claimed: 3, indexed: 3 });
+  });
+
+  it("keeps every lane's progress when lanes finish batches for one store together", async () => {
+    // The row as stored: each write lands on it and each read sees the last write.
+    let stored = { ...connection, catalogSyncProgress: 0 };
+    getStoreConnectionById.mockImplementation(async () => stored);
+    updateCatalogSyncState.mockImplementation(async (_id: string, patch: { progress?: number }) => {
+      if (patch.progress !== undefined) stored = { ...stored, catalogSyncProgress: patch.progress };
+      return true;
+    });
+    readCatalogMessages
+      .mockResolvedValueOnce([message(1, "p-1"), message(2, "p-2")])
+      .mockResolvedValueOnce([message(3, "p-3"), message(4, "p-4"), message(5, "p-5")])
+      .mockResolvedValue([]);
+
+    await drainCatalogQueue();
+
+    // Each lane adding its count to the value it read at the start of its batch would end at 3.
+    expect(stored.catalogSyncProgress).toBe(5);
   });
 });
