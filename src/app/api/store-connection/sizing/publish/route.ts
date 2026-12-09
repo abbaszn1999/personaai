@@ -2,7 +2,7 @@ import { getCurrentUser } from "@/modules/auth/lib/get-user";
 import { getStoreConnectionByOwner } from "@/lib/db/store-connections";
 import { getSizingProductSnapshotHealth } from "@/lib/db/sizing-product-records";
 import { getLatestSizingRun, rewindRun, updateSizingRun } from "@/lib/db/sizing-runs";
-import { summarizeGeneratedSizing } from "@/lib/catalog/acs/stage-five-preview";
+import { summarizeGeneratedSizing, previewNotReadyResponse } from "@/lib/catalog/acs/stage-five-preview";
 import { refuseDuringSetupReset } from "@/lib/catalog/setup-reset-guard";
 import { refuseDuringSync } from "@/lib/sync/guard";
 
@@ -82,6 +82,8 @@ export async function POST(request: Request) {
     if (!queued) return Response.json({ error: "Could not queue sizing publish." }, { status: 500 });
     return Response.json({ run: queued });
   } catch (error) {
+    const notReady = previewNotReadyResponse(error);
+    if (notReady) return notReady;
     console.error("[store-connection sizing/publish POST]", error);
     return Response.json({ error: "Could not publish sizing." }, { status: 500 });
   }

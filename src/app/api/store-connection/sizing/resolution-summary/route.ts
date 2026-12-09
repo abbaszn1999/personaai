@@ -1,6 +1,6 @@
 import { getCurrentUser } from "@/modules/auth/lib/get-user";
 import { getStoreConnectionByOwner } from "@/lib/db/store-connections";
-import { summarizeGeneratedSizing } from "@/lib/catalog/acs/stage-five-preview";
+import { summarizeGeneratedSizing, previewNotReadyResponse } from "@/lib/catalog/acs/stage-five-preview";
 import { getLatestSizingRun } from "@/lib/db/sizing-runs";
 import {
   PRODUCT_CHART_STATUSES,
@@ -48,8 +48,11 @@ export async function GET() {
       withoutImage: (run?.productsWithoutImage ?? 0) + (live.withoutImage ?? 0),
       builtAt: live.builtAt,
       refreshing: live.refreshing,
+      ...(live.progress ? { progress: live.progress } : {}),
     });
   } catch (error) {
+    const notReady = previewNotReadyResponse(error);
+    if (notReady) return notReady;
     console.error("[store-connection sizing/resolution-summary GET]", error);
     return Response.json({ error: "Could not resolve the sizing catalog" }, { status: 500 });
   }

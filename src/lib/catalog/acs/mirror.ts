@@ -211,62 +211,115 @@ export async function reconcileMirror(
   products: readonly AcsProduct[],
   walkStartedAt: number,
 ): Promise<boolean> {
-  const db = await database();
-  if (!db) return false;
+  const reconciler = createMirrorReconciler(connectionId, walkStartedAt);
+  return (await reconciler.add(products)) && reconciler.finish();
+}
+
+export interface MirrorReconciler {
+  /** Writes one page of the walk. False once anything failed; the mirror then stays untrusted. */
+  add(products: readonly AcsProduct[]): Promise<boolean>;
+  /** Drops what the walk did not see and trusts the mirror. */
+  finish(): Promise<boolean>;
+}
+
+/**
+ * `reconcileMirror` a page at a time, so a walk of a large store (560,000 documents for 54,000
+ * products) never has to hold the whole catalog to reconcile it.
+ */
+export function createMirrorReconciler(connectionId: string, walkStartedAt: number): MirrorReconciler {
   const since = new Date(walkStartedAt).toISOString();
-  try {
-    const { data: touched, error: touchedError } = await db
-      .from(MIRROR)
-      .select("acs_id")
-      .eq("connection_id", connectionId)
-      .gte("written_at", since);
-    if (touchedError) {
-      report("reconcile touched", touchedError);
-      return false;
-    }
-    const recent = new Set(((touched ?? []) as Array<{ acs_id: string }>).map((row) => row.acs_id));
-
-    const writtenAt = new Date().toISOString();
-    const rows = products
-      .filter((product) => !recent.has(product.id))
-      .map((product) => toMirrorRow(product, connectionId, writtenAt));
-    for (let i = 0; i < rows.length; i += WRITE_CHUNK) {
-      const { error } = await db.from(MIRROR).upsert(rows.slice(i, i + WRITE_CHUNK), { onConflict: "connection_id,acs_id" });
-      if (error) {
-        report("reconcile upsert", error);
-        return false;
-      }
-    }
-
-    const { error: pruneError } = await db
-      .from(MIRROR)
-      .delete()
-      .eq("connection_id", connectionId)
-      .lt("written_at", since);
-    if (pruneError) {
-      report("reconcile prune", pruneError);
-      return false;
-    }
-
-    const { error: stateError } = await db
-      .from(STATE)
-      .upsert(
-        { connection_id: connectionId, complete_at: writtenAt, updated_at: writtenAt },
-        { onConflict: "connection_id" },
-      );
-    if (stateError) {
-      report("reconcile state", stateError);
-      return false;
-    }
-    return true;
-  } catch (error) {
-    console.warn("[acs/mirror reconcile]", error instanceof Error ? error.message : error);
+  let failed = false;
+  let recent: Promise<Set<string> | null> | undefined;
+  const fail = () => {
+    failed = true;
     return false;
-  }
+  };
+  const touched = (db: Db) =>
+    (recent ??= (async () => {
+      const ids = new Set<string>();
+      for (let offset = 0; ; offset += DOCUMENT_PAGE) {
+        const { data, error } = await db
+          .from(MIRROR)
+          .select("acs_id")
+          .eq("connection_id", connectionId)
+          .gte("written_at", since)
+          .order("acs_id", { ascending: true })
+          .range(offset, offset + DOCUMENT_PAGE - 1);
+        if (error) {
+          report("reconcile touched", error);
+          return null;
+        }
+        const rows = (data ?? []) as Array<{ acs_id: string }>;
+        for (const row of rows) ids.add(row.acs_id);
+        if (rows.length < DOCUMENT_PAGE) return ids;
+      }
+    })());
+
+  return {
+    async add(products) {
+      if (failed) return false;
+      const db = await database();
+      if (!db) return fail();
+      try {
+        const skip = await touched(db);
+        if (!skip) return fail();
+        const writtenAt = new Date().toISOString();
+        const rows = products
+          .filter((product) => !skip.has(product.id))
+          .map((product) => toMirrorRow(product, connectionId, writtenAt));
+        for (let i = 0; i < rows.length; i += WRITE_CHUNK) {
+          const { error } = await db.from(MIRROR).upsert(rows.slice(i, i + WRITE_CHUNK), { onConflict: "connection_id,acs_id" });
+          if (error) {
+            report("reconcile upsert", error);
+            return fail();
+          }
+        }
+        return true;
+      } catch (error) {
+        console.warn("[acs/mirror reconcile]", error instanceof Error ? error.message : error);
+        return fail();
+      }
+    },
+
+    async finish() {
+      if (failed) return false;
+      const db = await database();
+      if (!db) return fail();
+      try {
+        const { error: pruneError } = await db
+          .from(MIRROR)
+          .delete()
+          .eq("connection_id", connectionId)
+          .lt("written_at", since);
+        if (pruneError) {
+          report("reconcile prune", pruneError);
+          return fail();
+        }
+
+        const writtenAt = new Date().toISOString();
+        const { error: stateError } = await db
+          .from(STATE)
+          .upsert(
+            { connection_id: connectionId, complete_at: writtenAt, updated_at: writtenAt },
+            { onConflict: "connection_id" },
+          );
+        if (stateError) {
+          report("reconcile state", stateError);
+          return fail();
+        }
+        return true;
+      } catch (error) {
+        console.warn("[acs/mirror reconcile]", error instanceof Error ? error.message : error);
+        return fail();
+      }
+    },
+  };
 }
 
 export interface MirrorPage extends AcsStageFiveListing {
-  completeAt: number;
+  /** When the mirror was last reconciled with ACS; null when it is being read without that
+   *  (`allowUntrusted`), from the rows the publish itself wrote. */
+  completeAt: number | null;
 }
 
 interface MirrorRowRead {
@@ -288,6 +341,7 @@ export async function readMirrorPage(
     brandType?: Extract<BrandType, "global" | "private" | "none">;
     brandTypes?: ReadonlyMap<string, BrandType>;
   },
+  read: { allowUntrusted?: boolean } = {},
 ): Promise<MirrorPage | null> {
   const db = await database();
   if (!db) return null;
@@ -301,8 +355,9 @@ export async function readMirrorPage(
       report("read state", stateError);
       return null;
     }
-    const completeAt = (state as { complete_at: string | null } | null)?.complete_at;
-    if (!completeAt) return null;
+    const stateCompleteAt = (state as { complete_at: string | null } | null)?.complete_at ?? null;
+    if (!stateCompleteAt && !read.allowUntrusted) return null;
+    const completeAt = stateCompleteAt ? Date.parse(stateCompleteAt) : null;
 
     let page = db
       .from(MIRROR)
@@ -316,7 +371,7 @@ export async function readMirrorPage(
       const keys = [...(options.brandTypes ?? new Map())]
         .filter(([, type]) => type === options.brandType)
         .map(([key]) => key);
-      if (keys.length === 0) return { rows: [], total: 0, counts: await counts(db, connectionId), completeAt: Date.parse(completeAt) };
+      if (keys.length === 0) return { rows: [], total: 0, counts: await counts(db, connectionId), completeAt };
       page = page.in("brand_key", keys);
     }
     const query = options.query?.trim().toLowerCase();
@@ -346,7 +401,7 @@ export async function readMirrorPage(
         options.brandTypes,
       ),
     );
-    return { rows, total: count ?? rows.length, counts: totals, completeAt: Date.parse(completeAt) };
+    return { rows, total: count ?? rows.length, counts: totals, completeAt };
   } catch (error) {
     console.warn("[acs/mirror readMirrorPage]", error instanceof Error ? error.message : error);
     return null;
@@ -367,8 +422,24 @@ interface MirrorDocumentRead {
  * documents being kept. Availability comes from its column, which an out-of-stock patch updates.
  */
 export async function readMirrorDocuments(connectionId: string): Promise<AcsProduct[] | null> {
+  const documents: AcsProduct[] = [];
+  const read = await readMirrorDocumentPages(connectionId, (page) => {
+    documents.push(...page);
+  });
+  return read ? documents : null;
+}
+
+/**
+ * `readMirrorDocuments` a page at a time, for a store too large to hold whole. False when the caller
+ * must walk ACS instead; pages already handed over before that was found out are then to be
+ * discarded by the caller.
+ */
+export async function readMirrorDocumentPages(
+  connectionId: string,
+  onPage: (documents: AcsProduct[]) => void | Promise<void>,
+): Promise<boolean> {
   const db = await database();
-  if (!db) return null;
+  if (!db) return false;
   try {
     const { data: state, error: stateError } = await db
       .from(STATE)
@@ -377,12 +448,11 @@ export async function readMirrorDocuments(connectionId: string): Promise<AcsProd
       .maybeSingle();
     if (stateError) {
       report("read documents state", stateError);
-      return null;
+      return false;
     }
     const completeAt = (state as { complete_at: string | null } | null)?.complete_at;
-    if (!completeAt || Date.now() - Date.parse(completeAt) > MIRROR_RECONCILE_MAX_AGE_MS) return null;
+    if (!completeAt || Date.now() - Date.parse(completeAt) > MIRROR_RECONCILE_MAX_AGE_MS) return false;
 
-    const documents: AcsProduct[] = [];
     for (let offset = 0; ; offset += DOCUMENT_PAGE) {
       const { data, error } = await db
         .from(MIRROR)
@@ -394,18 +464,20 @@ export async function readMirrorDocuments(connectionId: string): Promise<AcsProd
         .range(offset, offset + DOCUMENT_PAGE - 1);
       if (error) {
         report("read documents", error);
-        return null;
+        return false;
       }
       const rows = (data ?? []) as MirrorDocumentRead[];
+      const page: AcsProduct[] = [];
       for (const row of rows) {
-        if (!row.document) return null;
-        documents.push({ ...row.document, availability: row.availability as AcsAvailability });
+        if (!row.document) return false;
+        page.push({ ...row.document, availability: row.availability as AcsAvailability });
       }
-      if (rows.length < DOCUMENT_PAGE) return documents;
+      if (page.length > 0) await onPage(page);
+      if (rows.length < DOCUMENT_PAGE) return true;
     }
   } catch (error) {
     console.warn("[acs/mirror readMirrorDocuments]", error instanceof Error ? error.message : error);
-    return null;
+    return false;
   }
 }
 

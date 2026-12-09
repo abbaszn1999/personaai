@@ -1,4 +1,4 @@
-import { summarizeGeneratedSizing } from "@/lib/catalog/acs/stage-five-preview";
+import { summarizeGeneratedSizing, previewNotReadyResponse } from "@/lib/catalog/acs/stage-five-preview";
 import { PRODUCT_CHART_STATUSES, type ProductChartStatus } from "@/lib/sizing/product-chart";
 import { previewScopeFor, runProducts } from "@/lib/sync/scope";
 import { currentSyncRun, syncConnection } from "@/lib/sync/route-context";
@@ -36,8 +36,11 @@ export async function GET() {
       withoutImage: live.withoutImage ?? 0,
       builtAt: live.builtAt,
       refreshing: live.refreshing,
+      ...(live.progress ? { progress: live.progress } : {}),
     });
   } catch (error) {
+    const notReady = previewNotReadyResponse(error);
+    if (notReady) return notReady;
     console.error("[store-connection sync/resolution-summary GET]", error);
     return Response.json({ error: "Could not resolve the sync's products" }, { status: 500 });
   }

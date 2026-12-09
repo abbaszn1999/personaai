@@ -323,6 +323,8 @@ export function StageFiveAcsTable({
   }, [loadSummary, summaryPollTick]);
 
   const updating = Boolean(response?.refreshing || summary?.refreshing);
+  // A large store is counted a slice at a time; until it finishes, the numbers are a running count.
+  const progress = summary?.progress ?? response?.progress ?? null;
 
   const maxPage = Math.max(1, Math.ceil((response?.total ?? 0) / pageSize));
   const previewMode = response?.source === "preview";
@@ -367,7 +369,12 @@ export function StageFiveAcsTable({
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
                 <Icon className="h-4 w-4 text-violet-600" /> {label}
               </div>
-              <p className="mt-1 text-xl font-extrabold text-slate-900">{value}</p>
+              <p className="mt-1 text-xl font-extrabold text-slate-900">
+                {typeof value === "number" ? value.toLocaleString() : value}
+              </p>
+              {progress && typeof value === "number" && (
+                <p className="text-[10px] font-medium text-violet-700">so far</p>
+              )}
             </div>
           ))}
         </div>
@@ -384,7 +391,14 @@ export function StageFiveAcsTable({
             </span>
           )}
           <span className="ml-auto flex items-center gap-1.5 font-medium text-slate-400">
-            {updating ? (
+            {progress ? (
+              <>
+                <Loader2 className="h-3 w-3 animate-spin text-violet-600" />
+                <span className="text-violet-700">
+                  Counting products… {progress.done.toLocaleString()} / {progress.total.toLocaleString()}
+                </span>
+              </>
+            ) : updating ? (
               <>
                 <Loader2 className="h-3 w-3 animate-spin text-violet-600" />
                 <span className="text-violet-700">Updating to the latest data…</span>

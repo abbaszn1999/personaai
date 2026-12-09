@@ -354,7 +354,10 @@ function finalizeNode(node: NodeAccumulator, families: ReadonlyMap<string, strin
     category: node.category,
     leaf: node.leaf,
     inStock: node.productIds.size,
-    priceRange: prices.length > 0 ? { min: Math.min(...prices), max: Math.max(...prices) } : null,
+    // A loop, not Math.min(...prices): spreading a large store's prices overflows the call stack.
+    priceRange: prices.length > 0
+      ? { min: prices.reduce((low, value) => (value < low ? value : low)), max: prices.reduce((high, value) => (value > high ? value : high)) }
+      : null,
     tiers: computePriceTiers(prices),
     brands,
     attributes,
@@ -372,93 +375,131 @@ function finalizeNode(node: NodeAccumulator, families: ReadonlyMap<string, strin
  * is a value the agent can never filter on.
  */
 export function buildPathConfig(products: readonly AcsProduct[], options: BuildPathConfigOptions = {}): PersonaPathConfig {
+  const builder = createPathConfigBuilder(options);
+  builder.add(products);
+  return builder.finish();
+}
+
+export interface PathConfigBuilder {
+  /** Folds in one page of documents; the page can be let go afterwards. */
+  add(products: readonly AcsProduct[]): void;
+  finish(): PersonaPathConfig;
+}
+
+/** Custom attributes are accumulated under this prefix and given their labels at the end, once
+ *  every key is known (a label depends on which others are taken). */
+const CUSTOM_KEY_PREFIX = "custom-attribute::";
+
+/**
+ * `buildPathConfig` a page at a time, for a store too large to hold every document at once. Only
+ * the summary grows: per node its product ids, prices, brands and vocabularies.
+ */
+export function createPathConfigBuilder(options: BuildPathConfigOptions = {}): PathConfigBuilder {
   const nodes = new Map<string, NodeAccumulator>();
   const currencies = new Map<string, number>();
   const inStockIds = new Set<string>();
   const titles: string[] = [];
-
   const customKeys = new Set<string>();
-  for (const product of products) {
-    for (const key of Object.keys(product.attributes ?? {})) {
-      if (!EXCLUDED_ATTRIBUTE_KEYS.has(key)) customKeys.add(key);
-    }
-  }
-  const labels = new Map<string, string>();
-  const nativeKeys = new Set(NATIVE_FIELDS.map((field) => field.key));
-  for (const key of [...customKeys].sort()) {
-    labels.set(key, attributeLabel(key, new Set([...nativeKeys, ...labels.values()])));
-  }
 
-  for (const product of products) {
-    if ((product.type ?? "PRIMARY") !== "PRIMARY") continue;
-    if (product.availability !== "IN_STOCK") continue;
-    // Nothing without an image or a size chart is ever shown, so it must not set a floor or a brand either.
-    if (!product.images?.some((image) => image.uri)) continue;
-    if (!isSizedProduct(product)) continue;
-
-    const personaNodes = personaNodesOf(product.categories ?? []);
-    if (personaNodes.length === 0) continue;
-    if (!inStockIds.has(product.id) && product.title) titles.push(product.title);
-    inStockIds.add(product.id);
-
-    const price = product.priceInfo?.price;
-    if (product.priceInfo?.currencyCode) {
-      currencies.set(product.priceInfo.currencyCode, (currencies.get(product.priceInfo.currencyCode) ?? 0) + 1);
-    }
-    const brand = product.brands?.[0] ? clean(product.brands[0]) : "";
-
-    for (const { path, level, segments } of personaNodes) {
-      let node = nodes.get(path);
-      if (!node) {
-        node = newAccumulator(path, level, segments);
-        nodes.set(path, node);
-      }
-      if (node.productIds.has(product.id)) continue;
-      node.productIds.add(product.id);
-      if (level === "leaf" && product.title) {
-        for (const token of titleTokens(product.title)) node.titleWords.set(token, (node.titleWords.get(token) ?? 0) + 1);
-      }
-      if (typeof price === "number" && Number.isFinite(price) && price > 0) node.prices.push(price);
-      if (brand) node.brands.set(brand, (node.brands.get(brand) ?? 0) + 1);
-      for (const size of product.sizes ?? []) {
-        const label = clean(size);
-        if (label) node.sizes.add(label);
+  function add(products: readonly AcsProduct[]) {
+    for (const product of products) {
+      for (const key of Object.keys(product.attributes ?? {})) {
+        if (!EXCLUDED_ATTRIBUTE_KEYS.has(key)) customKeys.add(key);
       }
 
-      for (const native of NATIVE_FIELDS) {
-        const values = native.read(product);
-        if (values?.length) addText(node, native.key, native.field, "native", values);
+      if ((product.type ?? "PRIMARY") !== "PRIMARY") continue;
+      if (product.availability !== "IN_STOCK") continue;
+      // Nothing without an image or a size chart is ever shown, so it must not set a floor or a brand either.
+      if (!product.images?.some((image) => image.uri)) continue;
+      if (!isSizedProduct(product)) continue;
+
+      const personaNodes = personaNodesOf(product.categories ?? []);
+      if (personaNodes.length === 0) continue;
+      if (!inStockIds.has(product.id) && product.title) titles.push(product.title);
+      inStockIds.add(product.id);
+
+      const price = product.priceInfo?.price;
+      if (product.priceInfo?.currencyCode) {
+        currencies.set(product.priceInfo.currencyCode, (currencies.get(product.priceInfo.currencyCode) ?? 0) + 1);
       }
-      for (const [key, attribute] of Object.entries(product.attributes ?? {})) {
-        if (EXCLUDED_ATTRIBUTE_KEYS.has(key)) continue;
-        const label = labels.get(key) ?? key;
-        if (attribute.text?.length) addText(node, label, `attributes.${key}`, "custom", attribute.text);
-        else if (attribute.numbers?.length) {
-          const finite = attribute.numbers.filter((value) => Number.isFinite(value));
-          if (finite.length === 0) continue;
-          const current = node.numbers.get(label);
-          node.numbers.set(label, {
-            field: `attributes.${key}`,
-            min: Math.min(current?.min ?? Infinity, ...finite),
-            max: Math.max(current?.max ?? -Infinity, ...finite),
-          });
+      const brand = product.brands?.[0] ? clean(product.brands[0]) : "";
+
+      for (const { path, level, segments } of personaNodes) {
+        let node = nodes.get(path);
+        if (!node) {
+          node = newAccumulator(path, level, segments);
+          nodes.set(path, node);
+        }
+        if (node.productIds.has(product.id)) continue;
+        node.productIds.add(product.id);
+        if (level === "leaf" && product.title) {
+          for (const token of titleTokens(product.title)) node.titleWords.set(token, (node.titleWords.get(token) ?? 0) + 1);
+        }
+        if (typeof price === "number" && Number.isFinite(price) && price > 0) node.prices.push(price);
+        if (brand) node.brands.set(brand, (node.brands.get(brand) ?? 0) + 1);
+        for (const size of product.sizes ?? []) {
+          const label = clean(size);
+          if (label) node.sizes.add(label);
+        }
+
+        for (const native of NATIVE_FIELDS) {
+          const values = native.read(product);
+          if (values?.length) addText(node, native.key, native.field, "native", values);
+        }
+        for (const [key, attribute] of Object.entries(product.attributes ?? {})) {
+          if (EXCLUDED_ATTRIBUTE_KEYS.has(key)) continue;
+          const pending = CUSTOM_KEY_PREFIX + key;
+          if (attribute.text?.length) addText(node, pending, `attributes.${key}`, "custom", attribute.text);
+          else if (attribute.numbers?.length) {
+            const finite = attribute.numbers.filter((value) => Number.isFinite(value));
+            if (finite.length === 0) continue;
+            const current = node.numbers.get(pending);
+            let min = current?.min ?? Infinity;
+            let max = current?.max ?? -Infinity;
+            for (const value of finite) {
+              if (value < min) min = value;
+              if (value > max) max = value;
+            }
+            node.numbers.set(pending, { field: `attributes.${key}`, min, max });
+          }
         }
       }
     }
   }
 
-  const currency = [...currencies.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-  const families = brandFamilies(
-    [...nodes.values()].flatMap((node) => [...node.brands.keys()]),
-    options.brandFamily,
-  );
-  return {
-    version: PATH_CONFIG_VERSION,
-    currency,
-    catalogLanguage: detectCatalogLanguage(titles),
-    inStock: inStockIds.size,
-    nodes: [...nodes.values()].map((node) => finalizeNode(node, families)).sort((a, b) => a.path.localeCompare(b.path)),
-  };
+  function finish(): PersonaPathConfig {
+    const labels = new Map<string, string>();
+    const nativeKeys = new Set(NATIVE_FIELDS.map((field) => field.key));
+    for (const key of [...customKeys].sort()) {
+      labels.set(key, attributeLabel(key, new Set([...nativeKeys, ...labels.values()])));
+    }
+    const relabel = <T>(entries: Map<string, T>) =>
+      new Map([...entries].map(([key, value]) => [
+        key.startsWith(CUSTOM_KEY_PREFIX)
+          ? labels.get(key.slice(CUSTOM_KEY_PREFIX.length)) ?? key.slice(CUSTOM_KEY_PREFIX.length)
+          : key,
+        value,
+      ]));
+    for (const node of nodes.values()) {
+      node.text = relabel(node.text);
+      node.numbers = relabel(node.numbers);
+    }
+
+    const currency = [...currencies.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    const families = brandFamilies(
+      [...nodes.values()].flatMap((node) => [...node.brands.keys()]),
+      options.brandFamily,
+    );
+    return {
+      version: PATH_CONFIG_VERSION,
+      currency,
+      catalogLanguage: detectCatalogLanguage(titles),
+      inStock: inStockIds.size,
+      nodes: [...nodes.values()].map((node) => finalizeNode(node, families)).sort((a, b) => a.path.localeCompare(b.path)),
+    };
+  }
+
+  return { add, finish };
 }
 
 const FIT_VALUE_ATTRIBUTES: ReadonlySet<string> = new Set(FIT_INDEX_ATTRIBUTES);

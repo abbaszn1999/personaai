@@ -1,13 +1,13 @@
 import { enqueueCatalogMessages, type CatalogQueueMessage } from "@/lib/db/catalog-queue";
 import { updateCatalogSyncState, type StoreConnectionRow } from "@/lib/db/store-connections";
 import type { RawCatalogProduct } from "./sync-types";
-import { createCatalogPager, membership, type CatalogPager } from "./pager";
+import { createCatalogPager, type CatalogPager } from "./pager";
 import { sleep } from "./timeout";
 import { computeSourceHash, sourceConfigKey } from "./source-hash";
 import { loadSourceHashes } from "@/lib/db/catalog-source-hashes";
 import { getAcsPublishStampId } from "@/lib/db/sizing-runs";
 import { listHeldSyncProductIds, markSyncProductsRemoved } from "@/lib/db/sync-new-products";
-import { detectNewProducts, syncHoldActive } from "@/lib/sync/detect";
+import { detectNewProducts, loadKnownProductIds, syncHoldActive } from "@/lib/sync/detect";
 
 /** Enqueue in chunks rather than one message per round trip — 20,000 individual inserts is
  *  the difference between a sync that finishes in a minute and one that takes an hour. */
@@ -74,6 +74,7 @@ export async function enqueueCatalogSync(
 
   let unchanged: UnchangedFilter | undefined;
   let holdNew: HoldFilter | undefined;
+  let dropGone: ((walkedIds: ReadonlySet<string>) => Promise<void>) | undefined;
   if (options.skipUnchanged) {
     const [stored, publishId] = await Promise.all([loadSourceHashes(connection.id), getAcsPublishStampId(connection.id)]);
     if (stored) {
@@ -84,38 +85,76 @@ export async function enqueueCatalogSync(
     // The reconcile is where a product missed by its webhook is found. One new since Setup
     // published waits for Sync like a webhook's would, and one already waiting stays out of ACS.
     if (await syncHoldActive(connection.id)) {
+      // Loaded once for the whole walk; each slice is checked against them.
+      let lookups: Promise<[Set<string> | null, Set<string> | null]> | undefined;
+      const load = () =>
+        (lookups ??= Promise.all([loadKnownProductIds(connection.id), listHeldSyncProductIds(connection.id)]));
       holdNew = async (messages) => {
-        const [detected, waiting] = await Promise.all([
-          detectNewProducts(
-            connection,
-            messages.map((message) => ({ product: message.product, sourceCategoryIds: message.sourceCategoryIds })),
-            "reconcile",
-          ),
-          listHeldSyncProductIds(connection.id),
-        ]);
-        // A whole-selection walk is also the proof a waiting product is still sold: one it did
-        // not reach was deleted or left the selected categories without a webhook saying so.
-        if (waiting && !options.onlyCategoryIds && !options.updatedAfter) {
-          const walked = new Set(messages.map((message) => message.product.externalId));
-          const gone = [...waiting].filter((id) => !walked.has(id));
-          if (gone.length > 0) await markSyncProductsRemoved(connection.id, gone);
-        }
+        const [known, waiting] = await load();
+        const detected = await detectNewProducts(
+          connection,
+          messages.map((message) => ({ product: message.product, sourceCategoryIds: message.sourceCategoryIds })),
+          "reconcile",
+          known,
+        );
         return new Set([...(detected?.heldIds ?? []), ...(waiting ?? [])]);
       };
+      // A whole-selection walk is also the proof a waiting product is still sold: one it did
+      // not reach was deleted or left the selected categories without a webhook saying so.
+      if (!options.onlyCategoryIds && !options.updatedAfter) {
+        dropGone = async (walkedIds) => {
+          const [, waiting] = await load();
+          if (!waiting) return;
+          const gone = [...waiting].filter((id) => !walkedIds.has(id));
+          if (gone.length > 0) await markSyncProductsRemoved(connection.id, gone);
+        };
+      }
     }
   }
 
-  return walkCategoryGroups(connection.id, pager, unchanged, holdNew);
+  const walk = await walkCatalogIds(pager);
+  if (dropGone) await dropGone(new Set(walk.order));
+
+  let enqueued = 0;
+  let unchangedCount = 0;
+  for await (const slice of readCatalogSlices(connection.id, pager, walk)) {
+    const held = holdNew ? await holdNew(slice) : new Set<string>();
+    const all = held.size > 0 ? slice.filter((message) => !held.has(message.product.externalId)) : slice;
+    const messages = unchanged
+      ? all.filter((message) => !unchanged(message.product, message.sourceCategoryIds))
+      : all;
+    unchangedCount += all.length - messages.length;
+    for (let i = 0; i < messages.length; i += ENQUEUE_CHUNK) {
+      enqueued += await enqueueCatalogMessages(messages.slice(i, i + ENQUEUE_CHUNK));
+    }
+  }
+
+  const result: EnqueueResult = { enqueued, pages: walk.pages, duplicates: walk.duplicates };
+  return unchanged ? { ...result, unchanged: unchangedCount } : result;
 }
 
 type HoldFilter = (messages: CatalogQueueMessage[]) => Promise<Set<string>>;
 
-/** Every in-scope product once, with every selected category it was found under. */
-export async function collectCatalogProducts(
-  connectionId: string,
-  pager: CatalogPager,
-): Promise<{ messages: CatalogQueueMessage[]; pages: number; duplicates: number }> {
-  const sourcesByProduct = new Map<string, { product: RawCatalogProduct; sourceCategoryIds: Set<string> }>();
+/** Products read from the store per step of a walk's second pass. Three of the pager's parallel
+ *  100-id reads; at ~13 KB a product, about 4 MB held at a time whatever the store's size. */
+const READ_SLICE = 300;
+
+/** The ids a walk found, in walk order, and the categories the walk itself attributes to each. */
+export interface CatalogIdWalk {
+  order: string[];
+  walkedCategories: Map<string, Set<string>>;
+  pages: number;
+  duplicates: number;
+}
+
+/**
+ * First pass of a walk: every in-scope product id once, with each single-category group it was
+ * found under (see `membership`). Only ids are held, so a 54,000-product store costs a few
+ * megabytes here instead of the ~700 MB its full products would.
+ */
+export async function walkCatalogIds(pager: CatalogPager): Promise<CatalogIdWalk> {
+  const walkedCategories = new Map<string, Set<string>>();
+  const order: string[] = [];
   let pages = 0;
   let duplicates = 0;
 
@@ -123,20 +162,18 @@ export async function collectCatalogProducts(
     let cursor: string | null = null;
 
     for (let page = 0; page < MAX_PAGES; page++) {
-      const result = await pager.fetchPage(group, cursor);
+      const result = await pager.fetchIdsPage(group, cursor);
       pages += 1;
 
-      for (const product of result.products) {
-        const existing = sourcesByProduct.get(product.externalId);
-        if (existing) {
-          for (const id of membership(product, group)) existing.sourceCategoryIds.add(id);
-          duplicates += 1;
-          continue;
+      for (const id of result.ids) {
+        let categories = walkedCategories.get(id);
+        if (categories) duplicates += 1;
+        else {
+          categories = new Set();
+          walkedCategories.set(id, categories);
+          order.push(id);
         }
-        sourcesByProduct.set(product.externalId, {
-          product,
-          sourceCategoryIds: new Set(membership(product, group)),
-        });
+        if (group.length === 1) categories.add(group[0]);
       }
 
       if (!result.nextCursor) break;
@@ -145,44 +182,29 @@ export async function collectCatalogProducts(
     }
   }
 
-  const messages: CatalogQueueMessage[] = [...sourcesByProduct.values()].map((entry) => ({
-    connectionId,
-    product: entry.product,
-    sourceCategoryIds: [...entry.sourceCategoryIds],
-  }));
-  return { messages, pages, duplicates };
+  return { order, walkedCategories, pages, duplicates };
 }
 
 /**
- * Pages through each category in turn, enqueueing every product once.
- *
- * The dedupe is what keeps this honest. Categories overlap — a dress can sit in "Dresses",
- * "Summer" and "Sale" — and each appearance would otherwise be enqueued separately and enriched
- * separately, at full price, for one product. Every category a product was found in is recorded
- * on its single message, because that set is what decides later whether deselecting one category
- * should remove it.
+ * Second pass: the walked products read by id, a slice at a time, each with every category it was
+ * found under plus the ones it reports itself — the same membership a single buffered walk gave.
+ * A product deleted between the passes is simply not returned.
  */
-async function walkCategoryGroups(
+export async function* readCatalogSlices(
   connectionId: string,
   pager: CatalogPager,
-  isUnchanged?: UnchangedFilter,
-  holdNew?: HoldFilter,
-): Promise<EnqueueResult> {
-  const { messages: walked, pages, duplicates } = await collectCatalogProducts(connectionId, pager);
-  const held = holdNew ? await holdNew(walked) : new Set<string>();
-  const all = held.size > 0 ? walked.filter((message) => !held.has(message.product.externalId)) : walked;
-  const messages = isUnchanged
-    ? all.filter((message) => !isUnchanged(message.product, message.sourceCategoryIds))
-    : all;
-
-  let enqueued = 0;
-  for (let i = 0; i < messages.length; i += ENQUEUE_CHUNK) {
-    enqueued += await enqueueCatalogMessages(messages.slice(i, i + ENQUEUE_CHUNK));
+  walk: CatalogIdWalk,
+): AsyncGenerator<CatalogQueueMessage[]> {
+  for (let start = 0; start < walk.order.length; start += READ_SLICE) {
+    const products = await pager.fetchByIds(walk.order.slice(start, start + READ_SLICE));
+    yield products.map((product) => ({
+      connectionId,
+      product,
+      sourceCategoryIds: [
+        ...new Set([...(product.sourceCategoryIds ?? []), ...(walk.walkedCategories.get(product.externalId) ?? [])]),
+      ],
+    }));
   }
-
-  return isUnchanged
-    ? { enqueued, pages, duplicates, unchanged: all.length - messages.length }
-    : { enqueued, pages, duplicates };
 }
 
 /**

@@ -3,7 +3,7 @@ import { getStoreConnectionByOwner } from "@/lib/db/store-connections";
 import { getLatestSizingRun } from "@/lib/db/sizing-runs";
 import { isAcsConfigured } from "@/lib/catalog/acs/config";
 import { listAcsStageFiveProducts } from "@/lib/catalog/acs/stage-five-listing";
-import { listGeneratedAcsStageFiveProducts } from "@/lib/catalog/acs/stage-five-preview";
+import { listGeneratedAcsStageFiveProducts, previewNotReadyResponse } from "@/lib/catalog/acs/stage-five-preview";
 import { listSizingCoverage, type BrandType } from "@/lib/db/sizing-coverage";
 import { STAGE_FIVE_PAGE_SIZES } from "@/modules/store/sizing/server-types";
 
@@ -74,6 +74,8 @@ export async function GET(request: Request) {
       offset,
     });
   } catch (error) {
+    const notReady = previewNotReadyResponse(error);
+    if (notReady) return notReady;
     console.error("[store-connection sizing/acs-products GET]", error);
     return Response.json({ error: "Could not read the ACS sizing catalog." }, { status: 500 });
   }

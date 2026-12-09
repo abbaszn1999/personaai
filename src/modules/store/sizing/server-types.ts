@@ -435,6 +435,9 @@ export interface SizingResolutionSummary {
   builtAt?: number;
   /** True while a newer computation is running; the screen re-asks until it is false. */
   refreshing?: boolean;
+  /** Present while the products are still being counted: the numbers so far cover `done` of
+   *  `total` products. */
+  progress?: { done: number; total: number };
 }
 
 export interface AcsStageFiveRow {
@@ -479,6 +482,9 @@ export interface AcsStageFiveResponse {
   builtAt?: number;
   /** True while a newer read is running behind this answer; the screen re-asks until it is false. */
   refreshing?: boolean;
+  /** Present while the products are still being counted: the numbers so far cover `done` of
+   *  `total` products. */
+  progress?: { done: number; total: number };
 }
 
 export interface SizingSampleResponse {

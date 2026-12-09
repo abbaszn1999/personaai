@@ -1179,6 +1179,65 @@ export async function listShopifyCatalogPage(
 }
 
 /**
+ * One page of product ids only, with the same scope and filters as `listShopifyCatalogPage`.
+ *
+ * For walks that must see the whole selection before reading products (a product filed in two
+ * collections needs both on its one message). Holding every full product for that ran a
+ * 54,000-product store out of memory; ids cost a few megabytes and almost nothing in query cost.
+ */
+export async function listShopifyCatalogIdsPage(
+  domain: string,
+  accessToken: string,
+  options: Pick<CatalogPageOptions, "categoryIds" | "updatedAfter"> & { cursor?: string },
+  signal?: AbortSignal
+): Promise<{ ids: string[]; nextCursor: string | null }> {
+  type IdNode = { id: string; status: string; updatedAt: string };
+  type Page = { nodes: IdNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+
+  if (options.categoryIds?.length) {
+    const { data } = await shopifyGraphqlFetch<{ collection: { products: Page } | null }>(
+      domain,
+      accessToken,
+      `query CollectionProductIds($id: ID!, $first: Int!, $after: String) {
+        collection(id: $id) {
+          products(first: $first, after: $after) {
+            nodes { id status updatedAt }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }`,
+      { id: toCollectionGid(options.categoryIds[0]), first: SHOPIFY_PAGE_SIZE, after: options.cursor },
+      signal
+    );
+    if (!data.collection) return { ids: [], nextCursor: null };
+    // Same filtering as the full collection page: the nested connection takes no search predicate.
+    const since = options.updatedAfter ? Date.parse(options.updatedAfter) : null;
+    const ids = data.collection.products.nodes
+      .filter((node) => node.status === "ACTIVE" && (since === null || Date.parse(node.updatedAt) > since))
+      .map((node) => node.id);
+    const { pageInfo } = data.collection.products;
+    return { ids, nextCursor: pageInfo.hasNextPage ? pageInfo.endCursor : null };
+  }
+
+  const filters = ["status:active"];
+  if (options.updatedAfter) filters.push(`updated_at:>'${options.updatedAfter}'`);
+  const { data } = await shopifyGraphqlFetch<{ products: Page }>(
+    domain,
+    accessToken,
+    `query ListCatalogIds($query: String!, $first: Int!, $after: String) {
+      products(first: $first, after: $after, query: $query, sortKey: ID) {
+        nodes { id status updatedAt }
+        pageInfo { hasNextPage endCursor }
+      }
+    }`,
+    { query: filters.join(" AND "), first: SHOPIFY_PAGE_SIZE, after: options.cursor },
+    signal
+  );
+  const { pageInfo } = data.products;
+  return { ids: data.products.nodes.map((node) => node.id), nextCursor: pageInfo.hasNextPage ? pageInfo.endCursor : null };
+}
+
+/**
  * One page of a collection's products.
  *
  * The nested connection takes no search predicate, so `status` and `updatedAt` are filtered here

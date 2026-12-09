@@ -1,4 +1,4 @@
-import { listGeneratedAcsStageFiveProducts } from "@/lib/catalog/acs/stage-five-preview";
+import { listGeneratedAcsStageFiveProducts, previewNotReadyResponse } from "@/lib/catalog/acs/stage-five-preview";
 import { listSizingCoverage, type BrandType } from "@/lib/db/sizing-coverage";
 import { STAGE_FIVE_PAGE_SIZES } from "@/modules/store/sizing/server-types";
 import { previewScopeFor, runProducts } from "@/lib/sync/scope";
@@ -52,6 +52,8 @@ export async function GET(request: Request) {
     });
     return Response.json({ ...listing, source: "preview", pageSize, offset });
   } catch (error) {
+    const notReady = previewNotReadyResponse(error);
+    if (notReady) return notReady;
     console.error("[store-connection sync/acs-products GET]", error);
     return Response.json({ error: "Could not build the sync's catalog rows." }, { status: 500 });
   }

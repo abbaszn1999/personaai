@@ -14,8 +14,20 @@ const deps = vi.hoisted(() => ({
 
 vi.mock("@/lib/catalog/acs/config", () => ({ isAcsConfigured: () => true }));
 vi.mock("@/lib/db/sizing-runs", () => ({ getLatestSizingRun: async () => null }));
-vi.mock("@/lib/catalog/acs/stage-five-listing", () => ({ readConnectionCatalog: deps.readConnectionCatalog }));
-vi.mock("@/lib/catalog/acs/mirror", () => ({ readMirrorDocuments: deps.readMirrorDocuments }));
+// The rebuild reads a page at a time; these hand each mock's whole answer over as one page.
+vi.mock("@/lib/catalog/acs/stage-five-listing", () => ({
+  readConnectionCatalogPages: async (connectionId: string, onPage: (page: unknown[]) => void) => {
+    onPage(await deps.readConnectionCatalog(connectionId, { publishedAt: null }));
+  },
+}));
+vi.mock("@/lib/catalog/acs/mirror", () => ({
+  readMirrorDocumentPages: async (connectionId: string, onPage: (page: unknown[]) => void) => {
+    const documents = await deps.readMirrorDocuments(connectionId);
+    if (!documents) return false;
+    onPage(documents);
+    return true;
+  },
+}));
 vi.mock("@/lib/db/store-connections", () => ({ getStoreConnectionById: deps.getStoreConnectionById }));
 vi.mock("@/lib/db/persona-path-configs", () => ({
   getPersonaPathConfig: deps.getPersonaPathConfig,

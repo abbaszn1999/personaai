@@ -6,6 +6,11 @@ import type { StoreCategory } from "@/modules/store/types";
 const enqueueCatalogMessages = vi.fn(async (messages: unknown[]) => messages.length);
 const updateCatalogSyncState = vi.fn(async () => true);
 const listWooCatalogPage = vi.fn();
+/** Every product the store holds, for the walk's second pass (reads by id). */
+const storeProducts = new Map<string, RawCatalogProduct>();
+const listWooProductsByIds = vi.fn(async (_url: string, _user: string, _pass: string, ids: string[]) =>
+  ids.flatMap((id) => (storeProducts.has(id) ? [storeProducts.get(id)!] : [])),
+);
 
 vi.mock("@/lib/db/catalog-queue", () => ({
   enqueueCatalogMessages: (...args: unknown[]) => enqueueCatalogMessages(...(args as [unknown[]])),
@@ -29,6 +34,7 @@ const detectNewProducts = vi.fn();
 vi.mock("@/lib/sync/detect", () => ({
   syncHoldActive: () => syncHoldActive(),
   detectNewProducts: (...args: unknown[]) => detectNewProducts(...args),
+  loadKnownProductIds: async () => new Set<string>(),
 }));
 const listHeldSyncProductIds = vi.fn(async (): Promise<Set<string> | null> => new Set());
 const markSyncProductsRemoved = vi.fn(async () => undefined);
@@ -39,6 +45,7 @@ vi.mock("@/lib/db/sync-new-products", () => ({
 
 vi.mock("@/lib/woocommerce/client", () => ({
   listWooCatalogPage: (...args: unknown[]) => listWooCatalogPage(...args),
+  listWooProductsByIds: (...args: unknown[]) => listWooProductsByIds(...(args as [string, string, string, string[]])),
   fetchWooStoreCurrency: async () => "USD",
   normalizeWordPressUrl: (url: string) => `https://${url}`,
 }));
@@ -109,6 +116,8 @@ function connection(overrides: Partial<StoreConnectionRow> = {}): StoreConnectio
  * deduplicated — which is what WooCommerce's comma-separated `category` filter actually does.
  */
 function pagesByCategory(pages: Record<string, RawCatalogProduct[]>) {
+  storeProducts.clear();
+  for (const list of Object.values(pages)) for (const product of list) storeProducts.set(product.externalId, product);
   listWooCatalogPage.mockImplementation(async (_url, _user, _pass, options) => {
     const seen = new Map<string, RawCatalogProduct>();
     for (const id of options.categoryIds as string[]) {
@@ -129,6 +138,10 @@ function enqueuedMessages() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  listWooProductsByIds.mockImplementation(async (_url, _user, _pass, ids: string[]) =>
+    ids.flatMap((id) => (storeProducts.has(id) ? [storeProducts.get(id)!] : [])),
+  );
+  enqueueCatalogMessages.mockImplementation(async (messages: unknown[]) => messages.length);
 });
 
 describe("enqueueCatalogSync", () => {
@@ -170,6 +183,8 @@ describe("enqueueCatalogSync", () => {
     ];
     const shared = product("shared", ["1"]);
     listWooCatalogPage.mockImplementation(async () => ({ products: [shared], hasMore: false }));
+    storeProducts.clear();
+    storeProducts.set("shared", shared);
 
     const result = await enqueueCatalogSync(connection({ categories: wide, selectedCategoryIds: ["1"] }));
 
@@ -210,6 +225,51 @@ describe("enqueueCatalogSync", () => {
 
     expect(listWooCatalogPage).not.toHaveBeenCalled();
     expect(result.enqueued).toBe(0);
+  });
+
+  // Production: holding a 54,000-product store whole before enqueueing (~13 KB a product) would
+  // run the server out of memory. The first pass holds ids; products are read and enqueued a slice
+  // at a time.
+  it("reads products a slice at a time and enqueues each slice before reading the next", async () => {
+    const many = Array.from({ length: 700 }, (_, index) => product(`p${index}`, ["1"]));
+    pagesByCategory({ "1": many });
+    const events: string[] = [];
+    listWooProductsByIds.mockImplementation(async (_url, _user, _pass, ids: string[]) => {
+      events.push(`read:${ids.length}`);
+      return ids.map((id) => storeProducts.get(id)!);
+    });
+    enqueueCatalogMessages.mockImplementation(async (messages: unknown[]) => {
+      events.push(`enqueue:${messages.length}`);
+      return messages.length;
+    });
+
+    const result = await enqueueCatalogSync(connection({ categories: [categories()[0]] }));
+
+    expect(result.enqueued).toBe(700);
+    expect(events).toEqual([
+      "read:100", "read:100", "read:100", "enqueue:200", "enqueue:100",
+      "read:100", "read:100", "read:100", "enqueue:200", "enqueue:100",
+      "read:100", "enqueue:100",
+    ]);
+  });
+
+  it("walks ids without the per-product variation reads", async () => {
+    pagesByCategory({ "1": [product("a", ["1"])] });
+
+    await enqueueCatalogSync(connection());
+
+    expect(listWooCatalogPage.mock.calls.every((call) => call[3].skipVariants === true)).toBe(true);
+    expect(enqueuedMessages().map((m) => m.product.externalId)).toEqual(["a"]);
+  });
+
+  it("drops a product deleted between the id walk and the read instead of failing", async () => {
+    pagesByCategory({ "1": [product("kept", ["1"]), product("deleted", ["1"])] });
+    storeProducts.delete("deleted");
+
+    const result = await enqueueCatalogSync(connection());
+
+    expect(enqueuedMessages().map((m) => m.product.externalId)).toEqual(["kept"]);
+    expect(result.enqueued).toBe(1);
   });
 
   it("walks only the named categories when given an increment", async () => {
@@ -293,7 +353,7 @@ describe("enqueueCatalogSync — new products held for Sync", () => {
 
     expect(enqueuedMessages().map((m) => m.product.externalId)).toEqual(["known"]);
     expect(result.enqueued).toBe(1);
-    expect(detectNewProducts).toHaveBeenCalledWith(conn, expect.any(Array), "reconcile");
+    expect(detectNewProducts).toHaveBeenCalledWith(conn, expect.any(Array), "reconcile", expect.any(Set));
   });
 
   it("drops a waiting product a whole-selection walk no longer finds", async () => {

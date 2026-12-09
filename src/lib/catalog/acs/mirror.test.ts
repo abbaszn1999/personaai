@@ -294,3 +294,61 @@ describe("reconcileMirror", () => {
     expect(state.complete_at).toEqual(expect.any(String));
   });
 });
+
+// A store with 54,000 products has about 560,000 documents: reconciling or reading them must not
+// need them all in memory at once.
+describe("page-by-page mirror", () => {
+  it("reconciles a walk page by page and trusts the mirror only once it finishes", async () => {
+    answer = () => ({ data: [], error: null });
+    const reconciler = mirror.createMirrorReconciler(STORE, Date.parse("2026-12-09T10:00:00.000Z"));
+
+    expect(await reconciler.add([product("1")])).toBe(true);
+    expect(await reconciler.add([product("2")])).toBe(true);
+    expect(opsOf("acs_catalog_mirror_state", "upsert")).toHaveLength(0);
+    expect(await reconciler.finish()).toBe(true);
+
+    const upserts = opsOf("acs_catalog_mirror", "upsert") as Array<[string, Array<{ acs_id: string }>]>;
+    expect(upserts.map(([, rows]) => rows.map((row) => row.acs_id))).toEqual([[`${STORE}_1`], [`${STORE}_2`]]);
+    expect(opsOf("acs_catalog_mirror_state", "upsert")).toHaveLength(1);
+  });
+
+  it("never trusts the mirror after a failed page", async () => {
+    answer = (call) =>
+      call.ops.some((op) => op[0] === "upsert") ? { error: { message: "boom" } } : { data: [], error: null };
+    const reconciler = mirror.createMirrorReconciler(STORE, Date.now());
+
+    expect(await reconciler.add([product("1")])).toBe(false);
+    expect(await reconciler.finish()).toBe(false);
+    expect(opsOf("acs_catalog_mirror_state", "upsert")).toHaveLength(0);
+  });
+
+  it("reads the documents a page at a time", async () => {
+    const document = { id: `${STORE}_1`, type: "PRIMARY", title: "Tee" };
+    answer = (call) => {
+      if (call.table === "acs_catalog_mirror_state") return { data: { complete_at: new Date().toISOString() } };
+      const range = call.ops.find((op) => op[0] === "range") as [string, number, number];
+      const rows = range[1] === 0 ? 1_000 : 5;
+      return { data: Array.from({ length: rows }, () => ({ availability: "IN_STOCK", document })) };
+    };
+    const pages: number[] = [];
+
+    const read = await mirror.readMirrorDocumentPages(STORE, (page) => {
+      pages.push(page.length);
+    });
+
+    expect(read).toBe(true);
+    expect(pages).toEqual([1_000, 5]);
+  });
+
+  it("answers an unreconciled store from the rows its publish wrote when asked to", async () => {
+    answer = (call) => {
+      if (call.table === "acs_catalog_mirror_state") return { data: null };
+      if (call.table === "rpc:acs_catalog_mirror_counts") return { data: [] };
+      return { data: [{ record: { id: `${STORE}_1`, type: "PRIMARY" }, availability: "IN_STOCK" }], count: 1 };
+    };
+
+    expect(await readMirrorPage(STORE, { offset: 0, limit: 25 })).toBeNull();
+    const page = await readMirrorPage(STORE, { offset: 0, limit: 25 }, { allowUntrusted: true });
+    expect(page).toMatchObject({ total: 1, completeAt: null });
+  });
+});

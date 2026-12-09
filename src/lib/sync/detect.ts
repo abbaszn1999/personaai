@@ -73,7 +73,7 @@ export function syncInputFor(
  * cannot be read: nothing is then treated as new, since calling the whole catalog new would queue
  * it for a sync.
  */
-async function loadKnownProductIds(connectionId: string): Promise<Set<string> | null> {
+export async function loadKnownProductIds(connectionId: string): Promise<Set<string> | null> {
   const [hashes, records, tracked] = await Promise.all([
     loadSourceHashes(connectionId),
     listSizingProductRecordIds(connectionId),
@@ -111,8 +111,10 @@ export async function detectNewProducts(
   connection: StoreConnectionRow,
   entries: ReadonlyArray<{ product: RawCatalogProduct; sourceCategoryIds: string[] }>,
   source: SyncProductSource,
+  /** Loaded once by a caller that detects a walk slice by slice, rather than once per slice. */
+  knownIds?: Set<string> | null,
 ): Promise<DetectedProducts | null> {
-  const known = await loadKnownProductIds(connection.id);
+  const known = knownIds === undefined ? await loadKnownProductIds(connection.id) : knownIds;
   if (!known) return null;
   const personaConfig = personaConfigFor(connection);
   const fresh = entries.filter((entry) => !known.has(entry.product.externalId) && hasProductImage(entry.product));

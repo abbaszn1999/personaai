@@ -14,7 +14,7 @@ const {
   belongsToConnection,
   clearAcsStageFiveCache,
   listAcsStageFiveProducts,
-  readConnectionCatalog,
+  readConnectionCatalogPages,
   toAcsStageFiveRow,
 } = await import("./stage-five-listing");
 
@@ -197,13 +197,22 @@ describe("ACS Stage 5 listing", () => {
     expect(after.rows[0].title).toBe("After");
   });
 
-  it("seeds the mirror from a full catalog read made for another reason", async () => {
-    listProducts.mockResolvedValueOnce({ products: [product({ title: "Seeded" })] });
-    await readConnectionCatalog(CONNECTION_ID, { publishedAt: PUBLISHED_AT });
+  // A large store has hundreds of thousands of documents; a catalog read for another purpose hands
+  // them over a page at a time and keeps none.
+  it("hands this store's documents over a page at a time, skipping other stores'", async () => {
+    listProducts
+      .mockResolvedValueOnce({
+        products: [product(), product({ id: "other-store_p", attributes: { merchant_id: { text: ["other"] } } })],
+        nextPageToken: "page-2",
+      })
+      .mockResolvedValueOnce({ products: [product({ id: `${CONNECTION_ID}_product-2` })] });
+    const pages: string[][] = [];
 
-    const listed = await listAcsStageFiveProducts(CONNECTION_ID, { offset: 0, limit: 25, publishedAt: PUBLISHED_AT });
-    expect(listed.rows[0].title).toBe("Seeded");
-    expect(listProducts).toHaveBeenCalledTimes(1);
+    await readConnectionCatalogPages(CONNECTION_ID, (page) => {
+      pages.push(page.map((item) => item.id));
+    });
+
+    expect(pages).toEqual([[`${CONNECTION_ID}_product-1`], [`${CONNECTION_ID}_product-2`]]);
   });
 
   it("reads every authoritative ACS page and rejects repeated tokens", async () => {

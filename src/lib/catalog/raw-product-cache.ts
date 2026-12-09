@@ -109,12 +109,17 @@ function scheduleSave(connectionId: string, slot: ConnectionProducts) {
  * The requested products, read from the store only where the cache has nothing young enough. A
  * product the store no longer returns is remembered as gone for the same window, so a deleted id is
  * not re-requested on every page.
+ *
+ * `retain: false` reads without keeping what it read: for a pass over a large store, where keeping
+ * every product (~13 KB each) is what ran the server out of memory. Cached products still answer.
  */
 export async function getRawProducts(
   connection: StoreConnectionRow,
   externalIds: readonly string[],
-  options: { maxAgeMs: number; pager?: CatalogPager | null },
+  options: { maxAgeMs: number; pager?: CatalogPager | null; retain?: boolean },
 ): Promise<Map<string, RawCatalogProduct>> {
+  const retain = options.retain !== false;
+  const result = new Map<string, RawCatalogProduct>();
   const slot = await slotFor(connection);
   const now = Date.now();
   const missing = [...new Set(externalIds)].filter((id) => {
@@ -134,6 +139,10 @@ export async function getRawProducts(
         for (let start = 0; start < missing.length; start += FETCH_SLICE_SIZE) {
           const slice = missing.slice(start, start + FETCH_SLICE_SIZE);
           const fetched = await pager.fetchByIds(slice);
+          if (!retain) {
+            for (const raw of fetched) result.set(raw.externalId, raw);
+            continue;
+          }
           const fetchedAt = Date.now();
           const returned = new Set<string>();
           for (const raw of fetched) {
@@ -145,17 +154,21 @@ export async function getRawProducts(
           }
         }
       } finally {
-        scheduleSave(connection.id, slot);
+        if (retain) scheduleSave(connection.id, slot);
       }
     }
   }
 
-  const result = new Map<string, RawCatalogProduct>();
+  // An id read just now without retaining it is answered by that read alone, so a product the
+  // store no longer returns is not answered from an older cached copy.
+  const readNow = retain ? null : new Set(missing);
   for (const id of externalIds) {
+    if (result.has(id) || readNow?.has(id)) continue;
     const raw = slot.products.get(id)?.raw;
     if (raw) result.set(id, raw);
   }
-  return result;
+  // Caller order, like the cached path, whichever way each product arrived.
+  return new Map(externalIds.flatMap((id) => (result.has(id) ? [[id, result.get(id)!] as const] : [])));
 }
 
 /** Oldest read among these products, for saying how current a screen built from them is. */

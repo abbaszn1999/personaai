@@ -2,6 +2,7 @@ import { decodeCredentials } from "@/lib/utils/crypto";
 import {
   countShopifyCollectionProducts,
   getShopifyAccessToken,
+  listShopifyCatalogIdsPage,
   listShopifyCatalogPage,
   listShopifyProductsByIds,
   normalizeShopifyDomain,
@@ -50,6 +51,9 @@ export interface CatalogPager {
    *  platform answers in one go, so a long list is never silently cut to the first page. Order is
    *  the platform's, not the argument's, so a caller that needs its own order has to restore it. */
   fetchByIds(externalIds: readonly string[]): Promise<RawCatalogProduct[]>;
+  /** One page of product ids only, same scope and paging as `fetchPage`. For walks that have to
+   *  see the whole selection before reading products, without holding every product meanwhile. */
+  fetchIdsPage(categoryIds: string[], cursor: string | null): Promise<{ ids: string[]; nextCursor: string | null }>;
 }
 
 export interface PagerOptions {
@@ -210,6 +214,14 @@ export async function createCatalogPager(
           metafieldKeys,
           discoverCustomFields: options.discoverCustomFields,
         }).then((page) => ({ products: page.products, nextCursor: page.nextCursor })),
+      fetchIdsPage: (group, cursor) =>
+        withThrottleRetry(() =>
+          listShopifyCatalogIdsPage(domain, accessToken, {
+            categoryIds: group,
+            cursor: cursor ?? undefined,
+            updatedAfter: options.updatedAfter,
+          })
+        ),
       fetchByIds: (externalIds) =>
         fetchByIdsInChunks(externalIds, FETCH_BY_IDS_CONCURRENCY.shopify, (ids) =>
           listShopifyProductsByIds(domain, accessToken, ids, {
@@ -264,6 +276,21 @@ export async function createCatalogPager(
           skipVariants: options.skipVariants,
         });
         return { products: result.products, nextCursor: result.hasMore ? String(page + 1) : null };
+      },
+      // Woo has no ids-only listing, but skipping the per-product variation reads makes a page cheap.
+      fetchIdsPage: async (group, cursor) => {
+        const page = cursor ? Number(cursor) : 1;
+        const result = await listWooCatalogPage(siteUrl, username, appPassword, {
+          categoryIds: group,
+          page,
+          updatedAfter: options.updatedAfter,
+          currency,
+          skipVariants: true,
+        });
+        return {
+          ids: result.products.map((product) => product.externalId),
+          nextCursor: result.hasMore ? String(page + 1) : null,
+        };
       },
       fetchByIds: (externalIds) =>
         fetchByIdsInChunks(externalIds, FETCH_BY_IDS_CONCURRENCY.woo, (ids) =>

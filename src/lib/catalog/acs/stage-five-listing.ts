@@ -68,16 +68,23 @@ function sortCatalog(products: AcsProduct[]): AcsProduct[] {
   });
 }
 
-async function walkConnectionCatalog(connectionId: string, readMask?: string): Promise<AcsProduct[]> {
-  const products: AcsProduct[] = [];
+/**
+ * Walks the shared catalog and hands this store's documents over a page at a time, holding none
+ * of them afterwards: a large store has hundreds of thousands of documents (560,000 for 54,000
+ * products), more than the server can hold at once.
+ */
+async function forEachConnectionPage(
+  connectionId: string,
+  readMask: string | undefined,
+  onPage: (products: AcsProduct[]) => Promise<void> | void,
+): Promise<void> {
   const seenTokens = new Set<string>();
   let pageToken: string | undefined;
 
   for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
     const response = await listProducts(pageToken, readMask ? { readMask } : undefined);
-    for (const product of response.products ?? []) {
-      if (belongsToConnection(product, connectionId)) products.push(product);
-    }
+    const mine = (response.products ?? []).filter((product) => belongsToConnection(product, connectionId));
+    if (mine.length > 0) await onPage(mine);
 
     if (!response.nextPageToken) break;
     if (seenTokens.has(response.nextPageToken)) {
@@ -86,7 +93,15 @@ async function walkConnectionCatalog(connectionId: string, readMask?: string): P
     seenTokens.add(response.nextPageToken);
     pageToken = response.nextPageToken;
   }
+}
 
+/** The whole store in memory. Only for when the mirror cannot be used (its tables are missing):
+ *  everything else pages. */
+async function walkConnectionCatalog(connectionId: string, readMask?: string): Promise<AcsProduct[]> {
+  const products: AcsProduct[] = [];
+  await forEachConnectionPage(connectionId, readMask, (page) => {
+    products.push(...page);
+  });
   return sortCatalog(products);
 }
 
@@ -105,21 +120,31 @@ export function acsListingFingerprint(publishedAt: string | null): string {
 }
 
 /**
- * Every ACS document this connection owns, complete, read now. For callers that act on the catalog
- * (path config rebuild); the walk also refreshes the Stage 5 mirror, since it has just read
- * everything that mirror shows.
+ * Every ACS document this connection owns, read now and handed over a page at a time. For callers
+ * that act on the catalog (path config rebuild). The walk also reconciles the Stage 5 mirror as it
+ * goes, since it reads everything that mirror shows.
  */
-export async function readConnectionCatalog(
+export async function readConnectionCatalogPages(
   connectionId: string,
-  options: { publishedAt?: string | null } = {},
-): Promise<AcsProduct[]> {
-  const startedAt = Date.now();
-  const products = await walkConnectionCatalog(connectionId);
-  if (options.publishedAt !== undefined) {
-    listings.set(connectionId, products.map(toStageFiveRecord), acsListingFingerprint(options.publishedAt));
-  }
-  void import("./mirror").then((mirror) => mirror.reconcileMirror(connectionId, products, startedAt));
-  return products;
+  onPage: (products: AcsProduct[]) => Promise<void> | void,
+): Promise<void> {
+  const mirror = await import("./mirror");
+  const reconciler = mirror.createMirrorReconciler(connectionId, Date.now());
+  let reconciled = true;
+  await forEachConnectionPage(connectionId, undefined, async (page) => {
+    if (reconciled) reconciled = await reconciler.add(page);
+    await onPage(page);
+  });
+  if (reconciled && (await reconciler.finish())) clearAcsStageFiveCache(connectionId);
+}
+
+/** The whole store at once, for the dev eval scripts' small test stores. The app pages instead. */
+export async function readConnectionCatalog(connectionId: string): Promise<AcsProduct[]> {
+  const products: AcsProduct[] = [];
+  await readConnectionCatalogPages(connectionId, (page) => {
+    products.push(...page);
+  });
+  return sortCatalog(products);
 }
 
 /** Reconciliations running in this process, one per store at most. */
@@ -136,9 +161,13 @@ function reconcileInBackground(connectionId: string): void {
     const { getLatestSizingRun } = await import("@/lib/db/sizing-runs");
     const run = await getLatestSizingRun(connectionId);
     if (run?.stage === "publish" && (run.status === "pending" || run.status === "running")) return;
-    const startedAt = Date.now();
-    const products = await walkConnectionCatalog(connectionId, LISTING_READ_MASK);
-    await (await import("./mirror")).reconcileMirror(connectionId, products, startedAt);
+    const mirror = await import("./mirror");
+    const reconciler = mirror.createMirrorReconciler(connectionId, Date.now());
+    let reconciled = true;
+    await forEachConnectionPage(connectionId, LISTING_READ_MASK, async (page) => {
+      if (reconciled) reconciled = await reconciler.add(page);
+    });
+    if (reconciled) await reconciler.finish();
   })()
     .catch((error) => console.error("[acs/stage-five-listing reconcile]", connectionId, error))
     .finally(() => reconciling.delete(connectionId));
@@ -159,8 +188,14 @@ export async function listAcsStageFiveProducts(
   // until then (and whenever it is not trusted) this falls through to the walk below, which is also
   // what reconciles it.
   const mirror = await import("./mirror");
-  const mirrored = await mirror.readMirrorPage(connectionId, options);
+  const mirrored = await mirror.readMirrorPage(connectionId, options, { allowUntrusted: true });
   if (mirrored) {
+    // Not reconciled yet (a first publish): its rows are what the publish wrote, shown while a walk
+    // reconciles them a page at a time. Walking into memory instead is what a large store cannot do.
+    if (mirrored.completeAt === null) {
+      reconcileInBackground(connectionId);
+      return { rows: mirrored.rows, total: mirrored.total, counts: mirrored.counts, builtAt: Date.now(), refreshing: true };
+    }
     if (Date.now() - mirrored.completeAt > mirror.MIRROR_RECONCILE_MAX_AGE_MS) reconcileInBackground(connectionId);
     return { rows: mirrored.rows, total: mirrored.total, counts: mirrored.counts, builtAt: Date.now(), refreshing: false };
   }

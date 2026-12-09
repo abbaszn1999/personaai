@@ -4,6 +4,7 @@ import type { RawCatalogProduct } from "./sync-types";
 
 const listWooProductsByIds = vi.fn();
 const listShopifyProductsByIds = vi.fn();
+const listShopifyCatalogIdsPage = vi.fn();
 
 vi.mock("@/lib/woocommerce/client", () => ({
   countWooCatalogProducts: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock("@/lib/shopify/client", () => ({
   countShopifyCollectionProducts: vi.fn(),
   getShopifyAccessToken: vi.fn(async () => "token"),
   listShopifyCatalogPage: vi.fn(),
+  listShopifyCatalogIdsPage: (...args: unknown[]) => listShopifyCatalogIdsPage(...args),
   listShopifyProductsByIds: (...args: unknown[]) => listShopifyProductsByIds(...args),
   normalizeShopifyDomain: (url: string) => url,
 }));
@@ -128,3 +130,31 @@ describe("catalog pager fetchByIds", () => {
     expect(listShopifyProductsByIds).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("catalog pager fetchIdsPage", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("asks Shopify for one collection's ids at the given cursor and retries a throttle", async () => {
+    const throttled = Object.assign(new Error("slow down"), { throttled: true, retryAfterMs: 1 });
+    listShopifyCatalogIdsPage
+      .mockRejectedValueOnce(throttled)
+      .mockResolvedValueOnce({ ids: ["gid://shopify/Product/1"], nextCursor: "next" });
+    const pager = await createCatalogPager(connection("shopify"), { updatedAfter: "2026-12-01T00:00:00Z" });
+
+    vi.useFakeTimers();
+    try {
+      const page = pager!.fetchIdsPage(["cat-1"], "cursor-1");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(page).resolves.toEqual({ ids: ["gid://shopify/Product/1"], nextCursor: "next" });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(listShopifyCatalogIdsPage).toHaveBeenCalledTimes(2);
+    expect(listShopifyCatalogIdsPage.mock.calls[1][2]).toEqual({
+      categoryIds: ["cat-1"],
+      cursor: "cursor-1",
+      updatedAfter: "2026-12-01T00:00:00Z",
+    });
+  });
+});
+

@@ -1,7 +1,6 @@
-import { readMirrorDocuments } from "@/lib/catalog/acs/mirror";
-import { readConnectionCatalog } from "@/lib/catalog/acs/stage-five-listing";
+import { readMirrorDocumentPages } from "@/lib/catalog/acs/mirror";
+import { readConnectionCatalogPages } from "@/lib/catalog/acs/stage-five-listing";
 import { isAcsConfigured } from "@/lib/catalog/acs/config";
-import { getLatestSizingRun } from "@/lib/db/sizing-runs";
 import { getStoreConnectionById } from "@/lib/db/store-connections";
 import { brandFamilyKey } from "@/lib/sizing/brand-mapping";
 import {
@@ -13,7 +12,8 @@ import {
   updatePersonaPathConfigData,
 } from "@/lib/db/persona-path-configs";
 import { PERSONA_TAXONOMY_VERSION } from "@/modules/store/mapping/persona-taxonomy";
-import { buildPathConfig, pathConfigFingerprint } from "./build";
+import { createPathConfigBuilder, pathConfigFingerprint, type BuildPathConfigOptions } from "./build";
+import type { PersonaPathConfig } from "./types";
 import { renderPathConfig } from "./render";
 
 export interface RebuildResult {
@@ -27,13 +27,16 @@ export interface RebuildResult {
  *  full catalog walks for the same store at once. */
 const inFlight = new Map<string, Promise<RebuildResult | null>>();
 
-/** The store's ACS documents: from its mirror when that is trusted, otherwise a walk of the shared
- *  catalog, which also reconciles the mirror for the next rebuild. */
-async function readCatalog(connectionId: string) {
-  const mirrored = await readMirrorDocuments(connectionId);
-  if (mirrored) return mirrored;
-  const run = await getLatestSizingRun(connectionId);
-  return readConnectionCatalog(connectionId, { publishedAt: run?.publishedAt ?? null });
+/** The config of the store's ACS documents: from its mirror when that is trusted, otherwise a walk
+ *  of the shared catalog, which also reconciles the mirror for the next rebuild. Read a page at a
+ *  time either way: a large store's documents do not fit in memory together. */
+async function buildFromCatalog(connectionId: string, options: BuildPathConfigOptions): Promise<PersonaPathConfig> {
+  const fromMirror = createPathConfigBuilder(options);
+  if (await readMirrorDocumentPages(connectionId, (page) => fromMirror.add(page))) return fromMirror.finish();
+  // The mirror gave up part-way (or never answered): start over from ACS.
+  const fromAcs = createPathConfigBuilder(options);
+  await readConnectionCatalogPages(connectionId, (page) => fromAcs.add(page));
+  return fromAcs.finish();
 }
 
 /**
@@ -50,9 +53,12 @@ export function rebuildPersonaPathConfig(connectionId: string): Promise<RebuildR
 
   const run = (async (): Promise<RebuildResult | null> => {
     if (!isAcsConfigured()) return null;
-    const [products, connection] = await Promise.all([readCatalog(connectionId), getStoreConnectionById(connectionId)]);
+    const connection = await getStoreConnectionById(connectionId);
     const mapping = connection?.sizingBrandMapping;
-    const config = buildPathConfig(products, mapping ? { brandFamily: (brand) => brandFamilyKey(brand, mapping) } : {});
+    const config = await buildFromCatalog(
+      connectionId,
+      mapping ? { brandFamily: (brand) => brandFamilyKey(brand, mapping) } : {},
+    );
     const renderedText = renderPathConfig(config);
     const fingerprint = pathConfigFingerprint(renderedText, PERSONA_TAXONOMY_VERSION, config);
     const leafCount = config.nodes.filter((node) => node.level === "leaf").length;

@@ -67,6 +67,8 @@ vi.mock("./map-product", () => ({
 const {
   listGeneratedAcsStageFiveProducts,
   summarizeGeneratedSizing,
+  PreviewBuildingError,
+  previewNotReadyResponse,
 } = await import("./stage-five-preview");
 
 const baseConnection = {
@@ -105,6 +107,7 @@ function resetServerCaches() {
   (holder.__personaSwrCaches as Map<string, Map<string, unknown>> | undefined)?.forEach((slots) => slots.clear());
   (holder.__personaRawProducts as Map<string, unknown> | undefined)?.clear();
   (holder.__personaPreviewContext as Map<string, unknown> | undefined)?.clear();
+  (holder.__personaStageFivePreview as Map<string, unknown> | undefined)?.clear();
 }
 describe("generated Stage 5 ACS preview", () => {
   beforeEach(() => {
@@ -255,7 +258,9 @@ describe("generated Stage 5 ACS preview", () => {
     await listGeneratedAcsStageFiveProducts(connection, { offset: 0, limit: 25 });
 
     expect(fetchByIds).toHaveBeenCalledTimes(1);
-    expect(resolveRawProductSizing).toHaveBeenCalledTimes(2);
+    // Two for the count; a page then regenerates only its own products (two here), from the
+    // products already read rather than holding every generated row in memory.
+    expect(resolveRawProductSizing).toHaveBeenCalledTimes(4);
   });
 
   it("re-resolves when a chart changes, reusing the products already read", async () => {
@@ -317,5 +322,131 @@ describe("generated Stage 5 ACS preview", () => {
     expect(stale.refreshing).toBe(true);
 
     await vi.waitFor(() => expect(fetchByIds).toHaveBeenCalledTimes(2));
+  });
+
+  // Production: building this preview for a 53,914-product store held every product (~13 KB each)
+  // and every generated row (~560,000) at once and ran the server out of memory.
+  describe("large stores", () => {
+    function snapshotOf(count: number) {
+      const records = Array.from({ length: count }, (_, index) => ({ externalId: `product-${index + 1}` }));
+      listSizingProductRecordsPage.mockImplementation(async (_id: string, options: { offset: number; limit: number }) => ({
+        records: records.slice(options.offset, options.offset + options.limit),
+        total: count,
+      }));
+      getSizingProductSnapshotMarker.mockResolvedValue(`${count}:product-1`);
+    }
+    const heldProducts = () => {
+      const held = (globalThis as Record<string, unknown> & {
+        __personaRawProducts?: Map<string, { products: Map<string, unknown> }>;
+      }).__personaRawProducts?.get("conn");
+      return held?.products.size ?? 0;
+    };
+
+    beforeEach(() => {
+      fetchByIds.mockImplementation(async (ids: string[]) => ids.map((externalId) => ({ externalId, title: externalId })));
+    });
+
+    it("counts every product but keeps only the page's products, not the whole store", async () => {
+      snapshotOf(6_000);
+
+      const summary = await summarizeGeneratedSizing(connection);
+      const page = await listGeneratedAcsStageFiveProducts(connection, { offset: 0, limit: 25 });
+
+      expect(summary).toMatchObject({ total: 6_000, unresolved: 6_000, variantCount: 6_000, refreshing: false });
+      expect(summary.progress).toBeUndefined();
+      expect(fetchByIds.mock.calls.slice(0, 20).every(([ids]) => (ids as string[]).length === 300)).toBe(true);
+      expect(page.total).toBe(12_000);
+      expect(page.rows).toHaveLength(25);
+      expect(heldProducts()).toBeLessThanOrEqual(13);
+    });
+
+    it("answers the first page while the rest is still being counted", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      snapshotOf(900);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let slices = 0;
+      fetchByIds.mockImplementation(async (ids: string[]) => {
+        slices += 1;
+        if (slices === 1) vi.advanceTimersByTime(2_000);
+        if (slices === 2) await held;
+        return ids.map((externalId) => ({ externalId, title: externalId }));
+      });
+
+      const page = await listGeneratedAcsStageFiveProducts(connection, { offset: 0, limit: 25 });
+      expect(page.rows).toHaveLength(25);
+      expect(page.refreshing).toBe(true);
+      expect(page.progress).toEqual({ done: 300, total: 900 });
+
+      const partial = summarizeGeneratedSizing(connection);
+      await vi.advanceTimersByTimeAsync(21_000);
+      await expect(partial).resolves.toMatchObject({ unresolved: 300, progress: { done: 300, total: 900 } });
+
+      release();
+      await vi.waitFor(async () => {
+        const done = await summarizeGeneratedSizing(connection);
+        expect(done).toMatchObject({ unresolved: 900, refreshing: false });
+        expect(done.progress).toBeUndefined();
+      });
+    });
+
+    it("refuses to publish on a count that has not finished, saying how far it has got", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      snapshotOf(900);
+      fetchByIds
+        .mockImplementationOnce(async (ids: string[]) => ids.map((externalId) => ({ externalId, title: externalId })))
+        .mockImplementationOnce(() => new Promise(() => {}));
+
+      const gate = summarizeGeneratedSizing(connection, { mode: "current" });
+      const refused = expect(gate).rejects.toBeInstanceOf(PreviewBuildingError);
+      await vi.advanceTimersByTimeAsync(26_000);
+      await refused;
+      await expect(gate).rejects.toThrow("still counting products (300 of 900)");
+    });
+
+    it("finds products by search text, variant SKU included, and shows their rows", async () => {
+      fetchByIds.mockImplementation(async (ids: string[]) =>
+        ids.map((externalId) => ({ externalId, title: externalId === "product-2" ? "Linen Shirt" : "Wool Coat" })),
+      );
+
+      const found = await listGeneratedAcsStageFiveProducts(connection, { offset: 0, limit: 25, query: "linen" });
+
+      expect(found.total).toBe(2);
+      expect(found.rows.map((row) => row.id)).toEqual(["conn_product-2", "conn_product-2::variant-1"]);
+    });
+
+    it("stops an older count when the inputs change mid-way", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      snapshotOf(900);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      fetchByIds.mockImplementationOnce(async (ids: string[]) => {
+        await held;
+        return ids.map((externalId) => ({ externalId, title: externalId }));
+      });
+      void summarizeGeneratedSizing(connection).catch(() => undefined);
+      await nextRequest();
+
+      loadSizingResolutionContext.mockResolvedValue(context({ brandTypes: new Map([["acme", "private"]]) }));
+      const second = summarizeGeneratedSizing(connection);
+      release();
+      await vi.advanceTimersByTimeAsync(1);
+
+      await expect(second).resolves.toMatchObject({ total: 900 });
+      // Each slice read once: the first count stopped after its held slice, and the second reused it.
+      expect(fetchByIds.mock.calls.map(([ids]) => (ids as string[])[0])).toEqual(["product-1", "product-301", "product-601"]);
+    });
+
+    it("answers a route with a 409 carrying the progress", async () => {
+      const response = previewNotReadyResponse(new PreviewBuildingError(12_300, 53_914));
+
+      expect(response?.status).toBe(409);
+      await expect(response?.json()).resolves.toMatchObject({
+        previewBuilding: true,
+        progress: { done: 12_300, total: 53_914 },
+        error: expect.stringContaining("12,300 of 53,914"),
+      });
+      expect(previewNotReadyResponse(new Error("other"))).toBeNull();
+    });
   });
 });

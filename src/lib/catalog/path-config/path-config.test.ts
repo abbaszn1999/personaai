@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CONFIG, PRODUCTS, acsProduct } from "@/lib/agents/__fixtures__/catalog";
 import {
   buildPathConfig,
+  createPathConfigBuilder,
   computePriceTiers,
   detectCatalogLanguage,
   pathConfigDocument,
@@ -329,5 +330,37 @@ describe("renderPathConfig", () => {
     const leaf = findNode(config, "unisex > top > t-shirt")!;
     expect(leaf.sizes).toEqual(["9", "10", "M"]);
     expect(leaf.attributes.find((attribute) => attribute.key === "gender")?.values).toEqual(["female"]);
+  });
+});
+
+// A large store's documents do not fit in memory together, so the rebuild adds them a page at a
+// time. The result must not depend on how they were paged.
+describe("createPathConfigBuilder", () => {
+  it("builds the same config page by page as all at once, custom attribute labels included", () => {
+    const products = Array.from({ length: 30 }, (_, index) =>
+      acsProduct(`p${index}`, index % 2 ? "men > top > shirt" : "women > bottom > jean", 10 + index, {
+        brands: [index % 3 ? "Acme" : "Zed"],
+        attributes: {
+          fit_leaf: { text: ["men:top:shirt"] },
+          ...(index === 29 ? { fabric_weight: { numbers: [120, 180] } } : {}),
+          ...(index === 0 ? { fabric: { text: ["Linen"] } } : {}),
+        },
+      }),
+    );
+    const whole = buildPathConfig(products);
+
+    const builder = createPathConfigBuilder();
+    for (let start = 0; start < products.length; start += 7) builder.add(products.slice(start, start + 7));
+
+    expect(builder.finish()).toEqual(whole);
+  });
+
+  it("handles a node with more prices than a spread call can take", () => {
+    const products = Array.from({ length: 200_000 }, (_, index) =>
+      acsProduct(`p${index}`, "men > top > shirt", 1 + (index % 500), { attributes: { fit_leaf: { text: ["x"] } } }),
+    );
+    const config = buildPathConfig(products);
+    const shirt = config.nodes.find((node) => node.path === "men > top > shirt");
+    expect(shirt?.priceRange).toEqual({ min: 1, max: 500 });
   });
 });

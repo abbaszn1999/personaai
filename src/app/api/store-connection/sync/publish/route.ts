@@ -1,4 +1,4 @@
-import { summarizeGeneratedSizing } from "@/lib/catalog/acs/stage-five-preview";
+import { summarizeGeneratedSizing, previewNotReadyResponse } from "@/lib/catalog/acs/stage-five-preview";
 import { updateSizingRun } from "@/lib/db/sizing-runs";
 import { previewScopeFor, runProducts } from "@/lib/sync/scope";
 import { liveSyncRun, syncConnection } from "@/lib/sync/route-context";
@@ -56,6 +56,8 @@ export async function POST(request: Request) {
     if (!queued) return Response.json({ error: "Could not queue the sync's publish." }, { status: 500 });
     return Response.json({ run: queued });
   } catch (error) {
+    const notReady = previewNotReadyResponse(error);
+    if (notReady) return notReady;
     console.error("[store-connection sync/publish POST]", error);
     return Response.json({ error: "Could not publish the sync." }, { status: 500 });
   }
