@@ -85,7 +85,13 @@ const FETCH_BY_IDS_CHUNK = 100;
 /** By-id requests in flight at once. Woo is often a small shared host, and every variable product in
  *  a chunk already fans out to its own `/variations` reads. */
 const FETCH_BY_IDS_CONCURRENCY = { shopify: 3, woo: 2 } as const;
-const FETCH_BY_IDS_ATTEMPTS = 5;
+/** Throttled reads back off exponentially (0.5s, 1s, 2s … capped at 20s), about a minute in all.
+ *  Shopify's own estimate is computed for one request, but several readers (other chunks, other
+ *  screens, a second server during a deploy) drain the same bucket, so five retries at that estimate
+ *  (~2.5s) gave up while the bucket was still empty and failed the whole Stage 5 preview. */
+const FETCH_BY_IDS_ATTEMPTS = 8;
+const THROTTLE_BACKOFF_BASE_MS = 500;
+const THROTTLE_MAX_DELAY_MS = 20_000;
 
 const WOO_CURRENCY_MEMO_MS = 60 * 60_000;
 
@@ -108,7 +114,7 @@ function throttleDelayMs(error: unknown): number | null {
   if (!error || typeof error !== "object") return null;
   const { throttled, retryAfterMs } = error as { throttled?: unknown; retryAfterMs?: unknown };
   if (throttled !== true) return null;
-  return typeof retryAfterMs === "number" && retryAfterMs > 0 ? Math.min(retryAfterMs, 20_000) : 2_000;
+  return typeof retryAfterMs === "number" && retryAfterMs > 0 ? retryAfterMs : 2_000;
 }
 
 async function withThrottleRetry<T>(read: () => Promise<T>): Promise<T> {
@@ -116,8 +122,11 @@ async function withThrottleRetry<T>(read: () => Promise<T>): Promise<T> {
     try {
       return await read();
     } catch (error) {
-      const delay = throttleDelayMs(error);
-      if (delay === null || attempt >= FETCH_BY_IDS_ATTEMPTS) throw error;
+      const suggested = throttleDelayMs(error);
+      if (suggested === null || attempt >= FETCH_BY_IDS_ATTEMPTS) throw error;
+      const backoff = THROTTLE_BACKOFF_BASE_MS * 2 ** (attempt - 1);
+      // Jitter keeps parallel chunks from all retrying into the same empty bucket at once.
+      const delay = Math.min(Math.max(suggested, backoff), THROTTLE_MAX_DELAY_MS) + Math.random() * 250;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }

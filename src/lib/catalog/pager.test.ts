@@ -83,6 +83,43 @@ describe("catalog pager fetchByIds", () => {
     expect(listShopifyProductsByIds).toHaveBeenCalledTimes(2);
   });
 
+  // Production: Stage 5 failed with "Could not read the ACS sizing catalog." because five quick
+  // retries at Shopify's 500ms estimate ran out while other readers kept the bucket empty.
+  it("keeps backing off through a long throttle instead of failing the preview", async () => {
+    vi.useFakeTimers();
+    try {
+      const throttled = Object.assign(new Error("slow down"), { throttled: true, retryAfterMs: 500 });
+      for (let i = 0; i < 6; i += 1) listShopifyProductsByIds.mockRejectedValueOnce(throttled);
+      const pager = await createCatalogPager(connection("shopify"));
+
+      const read = pager!.fetchByIds(["a"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      await expect(read).resolves.toHaveLength(1);
+      expect(listShopifyProductsByIds).toHaveBeenCalledTimes(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up after about a minute of throttling", async () => {
+    vi.useFakeTimers();
+    try {
+      const throttled = Object.assign(new Error("slow down"), { throttled: true, retryAfterMs: 500 });
+      listShopifyProductsByIds.mockRejectedValue(throttled);
+      const pager = await createCatalogPager(connection("shopify"));
+
+      const read = pager!.fetchByIds(["a"]);
+      const settled = expect(read).rejects.toThrow("slow down");
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      await settled;
+      expect(listShopifyProductsByIds).toHaveBeenCalledTimes(8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("surfaces a real failure rather than retrying it", async () => {
     listShopifyProductsByIds.mockRejectedValueOnce(new Error("forbidden"));
     const pager = await createCatalogPager(connection("shopify"));
