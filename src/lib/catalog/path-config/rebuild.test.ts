@@ -130,7 +130,8 @@ describe("markPathConfigStale", () => {
     expect(deps.readMirrorDocuments).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(deps.markPersonaPathConfigStale).toHaveBeenCalledTimes(2);
+    // The flag is written once per burst: the second change found a rebuild already waiting.
+    expect(deps.markPersonaPathConfigStale).toHaveBeenCalledTimes(1);
     expect(deps.readMirrorDocuments).toHaveBeenCalledTimes(1);
     expect(deps.readMirrorDocuments).toHaveBeenCalledWith("store");
   });

@@ -78,6 +78,12 @@ vi.mock("@/lib/db/sizing-runs", () => ({
   updateSizingRun: (runId: string, patch: unknown) => updateSizingRun(runId, patch),
 }));
 
+const loadSizingResolutionContext = vi.fn();
+vi.mock("@/lib/sizing/product-chart", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  loadSizingResolutionContext: (...args: unknown[]) => loadSizingResolutionContext(...args),
+}));
+
 const { drainCatalogQueue, mergeSourceCategories, settleFinishedRuns } = await import("./process-queue");
 
 const CONNECTION_ID = "11111111-1111-1111-1111-111111111111";
@@ -191,6 +197,24 @@ describe("drainCatalogQueue — source hashes", () => {
     const [connectionId, entries] = saveSourceHashes.mock.calls[0] as [string, Array<{ externalId: string; hash: string }>];
     expect(connectionId).toBe(CONNECTION_ID);
     expect(entries).toEqual([{ externalId: "p-1", hash: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+  });
+
+  it("retries a batch whose size charts could not be read instead of publishing it without them", async () => {
+    getStoreConnectionById.mockResolvedValue({
+      ...connection,
+      sizingBrandMapping: { version: 1, aliases: {}, privateAliases: {}, observed: {} },
+      storeSizeSettings: { default: "Alpha", overrides: {} },
+    });
+    loadSizingResolutionContext.mockRejectedValue(new Error("Could not read size charts: statement timeout"));
+    queueOnce([message(1, "p-1")]);
+
+    await drainCatalogQueue();
+
+    expect(syncProductsToAcs).not.toHaveBeenCalled();
+    expect(saveSourceHashes).not.toHaveBeenCalled();
+    // Neither acknowledged nor retired: it stays on the queue and comes back after the visibility timeout.
+    expect(ackCatalogMessages.mock.calls.flatMap((call) => call[0] as number[])).not.toContain(1);
+    expect(archiveCatalogMessages.mock.calls.flatMap((call) => call[0] as number[])).not.toContain(1);
   });
 
   it("remembers nothing when the import failed", async () => {

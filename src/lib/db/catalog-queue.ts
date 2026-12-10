@@ -21,19 +21,39 @@ export interface QueuedMessage {
   body: CatalogQueueMessage;
 }
 
+/** Attempts per batch, and the first wait between them (doubling). A send that times out rolls back
+ *  whole, so retrying cannot half-enqueue a batch. */
+const ENQUEUE_ATTEMPTS = 5;
+const ENQUEUE_RETRY_BASE_MS = 500;
+
+/**
+ * Enqueues one batch, retrying a database that is momentarily overloaded.
+ *
+ * Throws once every attempt has failed. It used to log and return 0, which let a publish carry on and
+ * report success while the products of every failed batch were simply never written: a busy
+ * database turned into a silently incomplete catalog.
+ */
 export async function enqueueCatalogMessages(messages: CatalogQueueMessage[]): Promise<number> {
   if (messages.length === 0) return 0;
 
-  const { data, error } = await db.rpc("catalog_queue_send_batch", {
-    payloads: messages.map((message) => message as unknown as Record<string, unknown>),
-  });
-
-  if (error) {
-    console.error("[db/catalog-queue enqueueCatalogMessages]", error);
-    return 0;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < ENQUEUE_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, ENQUEUE_RETRY_BASE_MS * 2 ** (attempt - 1)));
+    }
+    const { data, error } = await db.rpc("catalog_queue_send_batch", {
+      payloads: messages.map((message) => message as unknown as Record<string, unknown>),
+    });
+    if (!error) return Array.isArray(data) ? data.length : 0;
+    lastError = error;
+    console.warn(`[db/catalog-queue enqueueCatalogMessages] attempt ${attempt + 1}/${ENQUEUE_ATTEMPTS} failed`, error);
   }
 
-  return Array.isArray(data) ? data.length : 0;
+  console.error("[db/catalog-queue enqueueCatalogMessages] giving up", lastError);
+  const message = lastError && typeof lastError === "object" && "message" in lastError
+    ? String((lastError as { message: unknown }).message)
+    : "unknown error";
+  throw new Error(`Could not queue ${messages.length} product(s) for publishing: ${message}`);
 }
 
 /**

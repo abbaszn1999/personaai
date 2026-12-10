@@ -99,7 +99,9 @@ const soon = new Map<string, ReturnType<typeof setTimeout>>();
  * process stops before the timer fires, the next chat turn or the hourly reconcile rebuilds it.
  */
 export async function markPathConfigStale(connectionId: string): Promise<void> {
-  await markPersonaPathConfigStale(connectionId);
+  // A rebuild already waiting means the row was flagged moments ago and nothing has cleared it since:
+  // a bulk edit's thousand webhooks write the flag once, not a thousand times.
+  if (!soon.has(connectionId)) await markPersonaPathConfigStale(connectionId);
   clearTimeout(soon.get(connectionId));
   const timer = setTimeout(() => {
     soon.delete(connectionId);

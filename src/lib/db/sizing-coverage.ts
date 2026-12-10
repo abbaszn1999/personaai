@@ -1,6 +1,7 @@
 import { db } from "@/lib/supabase/server";
 import { mergeCoverageRows, type CoverageRow } from "@/lib/sizing/aggregate";
 import { isCacheDisabled } from "@/lib/utils/disable-cache";
+import { forgetSizingContext } from "@/lib/sizing/context-memo";
 
 /**
  * What a store actually carries, one row per (brand x audience-scoped sizing category).
@@ -243,6 +244,8 @@ function coverageMemo(): Map<string, { at: number; rows: Promise<SizingCoverageR
 /** Drops the memo after this connection's coverage changed. */
 export function forgetSizingCoverage(connectionId: string): void {
   coverageMemo().delete(connectionId);
+  // The sizing context is built from this coverage, so it goes with it.
+  forgetSizingContext(connectionId);
 }
 
 /**
@@ -285,13 +288,17 @@ async function readSizingCoverage(connectionId: string): Promise<SizingCoverageR
  */
 export async function listSizingCoverage(
   connectionId: string,
-  options: { fresh?: boolean } = {}
+  /** `strict`: a failed read throws instead of answering with no rows. An empty coverage makes
+   *  every brand unclassified, which publishes every product without a chart. */
+  options: { fresh?: boolean; strict?: boolean } = {}
 ): Promise<SizingCoverageRow[]> {
   if (options.fresh) {
     forgetSizingCoverage(connectionId);
     return readSizingCoverage(connectionId);
   }
-  if (isCacheDisabled()) return readSizingCoverage(connectionId).catch(() => []);
+  if (isCacheDisabled()) {
+    return options.strict ? readSizingCoverage(connectionId) : readSizingCoverage(connectionId).catch(() => []);
+  }
   const memo = coverageMemo();
   const hit = memo.get(connectionId);
   let entry = hit && Date.now() - hit.at <= COVERAGE_MEMO_MS ? hit : undefined;
@@ -302,9 +309,10 @@ export async function listSizingCoverage(
   try {
     // A copy per caller: several screens share one read, and none may see another's edits to it.
     return structuredClone(await entry.rows);
-  } catch {
+  } catch (error) {
     // A failed read is not remembered, so the next request tries again.
     if (memo.get(connectionId) === entry) memo.delete(connectionId);
+    if (options.strict) throw error;
     return [];
   }
 }

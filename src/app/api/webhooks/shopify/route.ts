@@ -8,6 +8,7 @@ import { mapShopifyWebhookProduct, normalizeShopifyDomain } from "@/lib/shopify/
 import { decodeCredentials } from "@/lib/utils/crypto";
 import { markSyncProductsRemoved } from "@/lib/db/sync-new-products";
 import { verifyHmacSignature } from "@/lib/utils/internal-auth";
+import { scheduleWebhookWork } from "@/lib/catalog/webhook-work";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -63,26 +64,36 @@ export async function POST(request: Request) {
       return Response.json({ handled: topic });
     }
 
+    // Product work is answered at once and done in the background, a few at a time per store
+    // (see `webhook-work.ts`): a bulk edit's thousand webhooks, each worked inline, took the
+    // database down, and each ran past Shopify's timeout so Shopify sent it again.
     if (topic === "products/delete") {
       const id = (payload as { id?: number }).id;
-      // Downgraded rather than removed — Google's own guidance is that deleting an ACS product
-      // invalidates the user-event history tied to its id (see `markAcsProductOutOfStock`).
-      if (id) {
-        await markSyncProductsRemoved(connection.id, [`gid://shopify/Product/${id}`]);
-        await markAcsProductOutOfStock(connection.id, `gid://shopify/Product/${id}`);
-        noteStoreProductChanged(connection.id, `gid://shopify/Product/${id}`);
+      if (!id) {
+        scheduleWebhookWork(connection.id, "path-config", () => markPathConfigStale(connection.id));
+        return Response.json({ deleted: true });
       }
-      await markPathConfigStale(connection.id);
-      return Response.json({ deleted: true });
+      const externalId = `gid://shopify/Product/${id}`;
+      noteStoreProductChanged(connection.id, externalId);
+      scheduleWebhookWork(connection.id, externalId, async () => {
+        // Downgraded rather than removed — Google's own guidance is that deleting an ACS product
+        // invalidates the user-event history tied to its id (see `markAcsProductOutOfStock`).
+        await markSyncProductsRemoved(connection.id, [externalId]);
+        await markAcsProductOutOfStock(connection.id, externalId);
+        await markPathConfigStale(connection.id);
+      });
+      return Response.json({ deleted: true, queued: true });
     }
 
     const product = mapShopifyWebhookProduct(payload, normalizeShopifyDomain(connection.storeUrl));
     if (!product) return Response.json({ ignored: "unmappable payload" });
 
     noteStoreProductChanged(connection.id, product.externalId);
-    const outcome = await indexProductIfInScope(connection, product);
-    await markPathConfigStale(connection.id);
-    return Response.json({ outcome });
+    scheduleWebhookWork(connection.id, product.externalId, async () => {
+      await indexProductIfInScope(connection, product);
+      await markPathConfigStale(connection.id);
+    });
+    return Response.json({ queued: true });
   } catch (err) {
     console.error("[webhooks/shopify]", err);
     // 500 so Shopify retries — a transient Gemini failure should not silently drop the update.

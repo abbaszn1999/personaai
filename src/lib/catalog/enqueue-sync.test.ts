@@ -246,10 +246,11 @@ describe("enqueueCatalogSync", () => {
     const result = await enqueueCatalogSync(connection({ categories: [categories()[0]] }));
 
     expect(result.enqueued).toBe(700);
+    // Each 300-product slice goes to the queue in calls of 50 before the next slice is read.
     expect(events).toEqual([
-      "read:100", "read:100", "read:100", "enqueue:200", "enqueue:100",
-      "read:100", "read:100", "read:100", "enqueue:200", "enqueue:100",
-      "read:100", "enqueue:100",
+      "read:100", "read:100", "read:100", "enqueue:50", "enqueue:50", "enqueue:50", "enqueue:50", "enqueue:50", "enqueue:50",
+      "read:100", "read:100", "read:100", "enqueue:50", "enqueue:50", "enqueue:50", "enqueue:50", "enqueue:50", "enqueue:50",
+      "read:100", "enqueue:50", "enqueue:50",
     ]);
   });
 

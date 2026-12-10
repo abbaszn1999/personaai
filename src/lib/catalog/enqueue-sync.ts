@@ -11,7 +11,8 @@ import { detectNewProducts, loadKnownProductIds, syncHoldActive } from "@/lib/sy
 
 /** Enqueue in chunks rather than one message per round trip — 20,000 individual inserts is
  *  the difference between a sync that finishes in a minute and one that takes an hour. */
-const ENQUEUE_CHUNK = 200;
+// ~13 KB a product, so 50 is under 1 MB a call. 200 (2.6 MB) timed out on a busy database.
+const ENQUEUE_CHUNK = 50;
 
 /** Ceiling on pages walked per category group, so a misconfigured cursor can't loop forever
  *  against a merchant's store. At 250/page this covers a 250,000-product group. */

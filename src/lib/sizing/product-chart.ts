@@ -10,6 +10,7 @@ import {
 } from "./brand-mapping";
 import { chartKey, normalizeSizeLabel, splitRawSizeValue } from "./keys";
 import { UNSUPPORTED_SOURCES } from "./seeds/unsupported-sources";
+import { rememberSizingContext } from "./context-memo";
 import type { SizeSettings } from "./size-types";
 import { sizeLabelRuleKey, sizeTypeFor, type SizeLabelRules, type SizeType } from "./size-types";
 import type { ChartApplicability, SizeChartRow } from "./chart-schema";
@@ -459,7 +460,18 @@ export function resolveProductChart(
   };
 }
 
+/**
+ * Everything resolving a product's chart needs for one store. Remembered for a few seconds and shared
+ * by every caller (see `context-memo.ts`): one publish batch or webhook no longer reloads every chart.
+ */
 export async function loadSizingResolutionContext(
+  connection: Pick<StoreConnectionRow, "id" | "sizingBrandMapping" | "storeSizeSettings">,
+): Promise<SizingResolutionContext> {
+  const settingsKey = JSON.stringify([connection.sizingBrandMapping ?? null, connection.storeSizeSettings ?? null]);
+  return rememberSizingContext(connection.id, settingsKey, () => readSizingResolutionContext(connection));
+}
+
+async function readSizingResolutionContext(
   connection: Pick<StoreConnectionRow, "id" | "sizingBrandMapping" | "storeSizeSettings">,
 ): Promise<SizingResolutionContext> {
   const [
@@ -469,7 +481,9 @@ export async function loadSizingResolutionContext(
     import("@/lib/db/sizing-coverage"),
     import("@/lib/db/sizing-charts"),
   ]);
-  const coverage = await listSizingCoverage(connection.id);
+  // Strict reads: a timed-out read must fail this load (and not be remembered) rather than resolve
+  // every product to "no chart" and publish it that way.
+  const coverage = await listSizingCoverage(connection.id, { strict: true });
   const brandTypes = new Map<string, BrandType>();
   for (const row of coverage) brandTypes.set(row.brandKey, row.brandType);
 
@@ -487,8 +501,8 @@ export async function loadSizingResolutionContext(
     : [];
 
   const [sharedCharts, privateCharts] = await Promise.all([
-    listSharedChartsForBrands(canonicalGlobalKeys),
-    listPrivateChartsForBrands(connection.id, privateKeys),
+    listSharedChartsForBrands(canonicalGlobalKeys, { strict: true }),
+    listPrivateChartsForBrands(connection.id, privateKeys, { strict: true }),
   ]);
 
   return {

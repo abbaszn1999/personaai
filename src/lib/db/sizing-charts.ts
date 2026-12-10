@@ -1,4 +1,5 @@
 import { db } from "@/lib/supabase/server";
+import { forgetSizingContext } from "@/lib/sizing/context-memo";
 import {
   parseSizeChart,
   type ChartApplicability,
@@ -113,7 +114,16 @@ function rowToChart(row: Record<string, unknown>): SizingChartRow {
 }
 
 /** Shared global charts only. Research and canonical-brand proof must use this function. */
-export async function listSharedChartsForBrands(brandKeys: string[]): Promise<SizingChartRow[]> {
+/** A read that could not finish. `strict` callers get this instead of an empty list, because "no
+ *  charts" is a real answer that publishes every product without one. */
+export interface ChartReadOptions {
+  strict?: boolean;
+}
+
+export async function listSharedChartsForBrands(
+  brandKeys: string[],
+  options: ChartReadOptions = {},
+): Promise<SizingChartRow[]> {
   if (brandKeys.length === 0) return [];
 
   const rows: Array<Record<string, unknown>> = [];
@@ -129,6 +139,7 @@ export async function listSharedChartsForBrands(brandKeys: string[]): Promise<Si
 
     if (error) {
       console.error("[db/sizing-charts listSharedChartsForBrands]", error);
+      if (options.strict) throw new Error(`Could not read size charts: ${error.message}`);
       return [];
     }
 
@@ -144,6 +155,7 @@ export async function listSharedChartsForBrands(brandKeys: string[]): Promise<Si
 export async function listPrivateChartsForBrands(
   connectionId: string,
   brandKeys: string[],
+  options: ChartReadOptions = {},
 ): Promise<SizingChartRow[]> {
   if (brandKeys.length === 0) return [];
 
@@ -161,6 +173,7 @@ export async function listPrivateChartsForBrands(
 
     if (error) {
       console.error("[db/sizing-charts listPrivateChartsForBrands]", connectionId, error);
+      if (options.strict) throw new Error(`Could not read private size charts: ${error.message}`);
       return [];
     }
 
@@ -253,7 +266,47 @@ interface ChartWrite {
  * Writes a verified shared global-brand chart. No connection-scoped input is accepted, so private
  * chart data cannot enter the global registry through this function.
  */
+/** Writes go through these: a saved chart must reach the next resolve, so every remembered sizing
+ *  context is dropped once the write has landed (or failed: a half-applied write is a change too). */
 export async function upsertSharedChart(input: ChartWrite): Promise<boolean> {
+  try {
+    return await writeSharedChart(input);
+  } finally {
+    forgetSizingContext();
+  }
+}
+
+export async function insertPrivateChart(
+  input: ChartWrite & { connectionId: string },
+): Promise<PrivateChartWriteResult> {
+  try {
+    return await writePrivateChart(input);
+  } finally {
+    forgetSizingContext(input.connectionId);
+  }
+}
+
+export async function updatePrivateChartById(
+  connectionId: string,
+  chartId: string,
+  input: ChartWrite,
+): Promise<PrivateChartWriteResult> {
+  try {
+    return await rewritePrivateChart(connectionId, chartId, input);
+  } finally {
+    forgetSizingContext(connectionId);
+  }
+}
+
+export async function deleteResearchedCharts(brandKeys: string[]): Promise<number> {
+  try {
+    return await removeResearchedCharts(brandKeys);
+  } finally {
+    forgetSizingContext();
+  }
+}
+
+async function writeSharedChart(input: ChartWrite): Promise<boolean> {
   if (!isSizingGroup(input.sizingCategory)) return false;
   const chartRows = parseSizeChart(
     input.chartRows,
@@ -360,7 +413,7 @@ function privateChartPayload(input: ChartWrite, chartRows: SizeChartRow[]) {
  * destroyed a chart the merchant had saved for different subcategories under a reused name, and a
  * failed insert after the delete lost the old one outright.
  */
-export async function insertPrivateChart(
+async function writePrivateChart(
   input: ChartWrite & { connectionId: string },
 ): Promise<PrivateChartWriteResult> {
   if (!isSizingGroup(input.sizingCategory)) return { ok: false, reason: "invalid" };
@@ -387,7 +440,7 @@ export async function insertPrivateChart(
 }
 
 /** Edits a private chart in place by id, so renaming it or changing its coverage never needs a delete. */
-export async function updatePrivateChartById(
+async function rewritePrivateChart(
   connectionId: string,
   chartId: string,
   input: ChartWrite,
@@ -427,7 +480,7 @@ export async function updatePrivateChartById(
  * re-running is that those charts are bad. Scoped to `provenance = 'research'` so a merchant's own
  * hand-filled work is never collateral, and to the shared rows a global brand writes.
  */
-export async function deleteResearchedCharts(brandKeys: string[]): Promise<number> {
+async function removeResearchedCharts(brandKeys: string[]): Promise<number> {
   if (brandKeys.length === 0) return 0;
 
   const { data, error } = await db

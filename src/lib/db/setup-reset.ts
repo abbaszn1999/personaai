@@ -1,4 +1,5 @@
 import { db } from "@/lib/supabase/server";
+import { forgetSizingContext } from "@/lib/sizing/context-memo";
 import { EMPTY_ACS_MAPPING } from "@/lib/catalog/acs-mapping";
 import { assertConnectionId } from "@/lib/catalog/acs/isolation";
 import { parseStoreBrandMapping, type StoreBrandMapping } from "@/lib/sizing/brand-mapping";
@@ -67,6 +68,7 @@ export async function setupTablesWithRows(connectionId: string): Promise<string[
 export async function deletePrivateCharts(connectionId: string): Promise<boolean> {
   assertConnectionId(connectionId);
   const { error } = await db.from("sizing_charts_private").delete().eq("connection_id", connectionId);
+  forgetSizingContext(connectionId);
   if (error) {
     console.error("[db/setup-reset deletePrivateCharts]", connectionId, error);
     return false;

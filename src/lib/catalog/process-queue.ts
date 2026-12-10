@@ -373,9 +373,18 @@ async function processConnectionBatch(connectionId: string, batch: QueuedMessage
     return batch.map(() => "orphaned");
   }
 
-  const sizingContext = connection.sizingBrandMapping && connection.storeSizeSettings
-    ? await loadSizingResolutionContext(connection)
-    : null;
+  let sizingContext: Awaited<ReturnType<typeof loadSizingResolutionContext>> | null = null;
+  if (connection.sizingBrandMapping && connection.storeSizeSettings) {
+    try {
+      sizingContext = await loadSizingResolutionContext(connection);
+    } catch (error) {
+      // The charts could not be read (a database under load times out). Writing the batch anyway
+      // would publish every product with no size chart; it waits and is retried instead, and the
+      // hourly reconcile picks up anything that runs out of attempts (no hash is saved for it).
+      console.error(`[catalog process-queue] sizing unavailable for ${connectionId}, retrying ${batch.length} later`, error);
+      return batch.map(() => "failed");
+    }
+  }
   const publishId = await getAcsPublishStampId(connectionId);
   const prepared = batch.map((message) => {
     const sourceCategoryIds = message.body.sourceCategoryIds ?? [];
