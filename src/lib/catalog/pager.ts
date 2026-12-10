@@ -89,11 +89,14 @@ const FETCH_BY_IDS_CHUNK = 100;
 /** By-id requests in flight at once. Woo is often a small shared host, and every variable product in
  *  a chunk already fans out to its own `/variations` reads. */
 const FETCH_BY_IDS_CONCURRENCY = { shopify: 3, woo: 2 } as const;
-/** Throttled reads back off exponentially (0.5s, 1s, 2s … capped at 20s), about a minute in all.
- *  Shopify's own estimate is computed for one request, but several readers (other chunks, other
- *  screens, a second server during a deploy) drain the same bucket, so five retries at that estimate
- *  (~2.5s) gave up while the bucket was still empty and failed the whole Stage 5 preview. */
-const FETCH_BY_IDS_ATTEMPTS = 8;
+/** Throttled reads back off exponentially (0.5s, 1s, 2s … capped at 20s), about five minutes in
+ *  all. Shopify's own estimate is computed for one request, but several readers (other chunks, other
+ *  screens, queue drains on every server instance) drain the same bucket. Five retries (~2.5s) gave
+ *  up while the bucket was still empty and failed the whole Stage 5 preview; eight (~1 min) still
+ *  failed a 54,000-product publish walk while drains on two instances were reading the same store,
+ *  and one throttled page there fails the entire publish. Throttling always clears, so waiting it
+ *  out is the right answer for a read that is not being watched by a person. */
+const FETCH_BY_IDS_ATTEMPTS = 20;
 const THROTTLE_BACKOFF_BASE_MS = 500;
 const THROTTLE_MAX_DELAY_MS = 20_000;
 

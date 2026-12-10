@@ -734,6 +734,24 @@ function customAttributeValue(
  *  `variantMeta`'s distinct-list aggregation) can. Clamped here, at the one place every text-shaped
  *  attribute funnels through, rather than pushed onto each caller — silently dropping the tail of
  *  an over-long value is what ACS itself would otherwise do by rejecting the whole product. */
+/** Retail's per-field value limits. Past these ACS rejects the whole product — and with a primary
+ *  rejected, every variant under it fails too ("primary cannot be found"). Duplicates are dropped
+ *  first so a repeated label never pushes a product over. */
+const ACS_LIST_LIMITS = { colors: 75, sizes: 20, materials: 20, patterns: 20 } as const;
+
+function acsList(values: readonly string[], field: keyof typeof ACS_LIST_LIMITS): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const value of values) {
+    const key = value.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+    if (out.length >= ACS_LIST_LIMITS[field]) break;
+  }
+  return out;
+}
+
 const MAX_ATTRIBUTE_TEXT_VALUES = 400;
 const MAX_ATTRIBUTE_TEXT_LENGTH = 256;
 
@@ -916,10 +934,10 @@ export function rawCatalogProductToAcsProduct(input: MapProductInput): AcsProduc
   const routedGenders = [...genders, ...routed.list("genders")];
   const routedAgeGroups = [...ageGroups, ...routed.list("ageGroups")];
 
-  if (routedColors.length > 0) product.colorInfo = { colors: routedColors };
-  if (routedSizes.length > 0) product.sizes = routedSizes;
-  if (routedMaterials.length > 0) product.materials = routedMaterials;
-  if (routedPatterns.length > 0) product.patterns = routedPatterns;
+  if (routedColors.length > 0) product.colorInfo = { colors: acsList(routedColors, "colors") };
+  if (routedSizes.length > 0) product.sizes = acsList(routedSizes, "sizes");
+  if (routedMaterials.length > 0) product.materials = acsList(routedMaterials, "materials");
+  if (routedPatterns.length > 0) product.patterns = acsList(routedPatterns, "patterns");
   if (routedGenders.length > 0) product.genders = routedGenders;
   if (routedAgeGroups.length > 0) product.ageGroups = routedAgeGroups;
 
@@ -1010,10 +1028,10 @@ export function buildVariantAcsProducts(input: MapProductInput, primary: AcsProd
     const uri = variant.productUrl ?? primary.uri;
     if (uri) product.uri = uri;
 
-    if (buckets.colors.length > 0) product.colorInfo = { colors: buckets.colors };
-    if (buckets.sizes.length > 0) product.sizes = buckets.sizes;
-    if (buckets.materials.length > 0) product.materials = buckets.materials;
-    if (buckets.patterns.length > 0) product.patterns = buckets.patterns;
+    if (buckets.colors.length > 0) product.colorInfo = { colors: acsList(buckets.colors, "colors") };
+    if (buckets.sizes.length > 0) product.sizes = acsList(buckets.sizes, "sizes");
+    if (buckets.materials.length > 0) product.materials = acsList(buckets.materials, "materials");
+    if (buckets.patterns.length > 0) product.patterns = acsList(buckets.patterns, "patterns");
     if (buckets.genders.length > 0) product.genders = buckets.genders;
     if (buckets.ageGroups.length > 0) product.ageGroups = buckets.ageGroups;
 

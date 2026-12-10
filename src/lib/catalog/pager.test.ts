@@ -104,7 +104,7 @@ describe("catalog pager fetchByIds", () => {
     }
   });
 
-  it("gives up after about a minute of throttling", async () => {
+  it("gives up after about five minutes of throttling", async () => {
     vi.useFakeTimers();
     try {
       const throttled = Object.assign(new Error("slow down"), { throttled: true, retryAfterMs: 500 });
@@ -113,10 +113,10 @@ describe("catalog pager fetchByIds", () => {
 
       const read = pager!.fetchByIds(["a"]);
       const settled = expect(read).rejects.toThrow("slow down");
-      await vi.advanceTimersByTimeAsync(120_000);
+      await vi.advanceTimersByTimeAsync(400_000);
 
       await settled;
-      expect(listShopifyProductsByIds).toHaveBeenCalledTimes(8);
+      expect(listShopifyProductsByIds).toHaveBeenCalledTimes(20);
     } finally {
       vi.useRealTimers();
     }

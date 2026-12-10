@@ -288,6 +288,26 @@ describe("rawCatalogProductToAcsProduct", () => {
     expect(product.sizes).toEqual(["M", "L"]);
   });
 
+  it("drops duplicate sizes and caps them at ACS's limit of 20", () => {
+    const labels = Array.from({ length: 22 }, (_, i) => `EU ${30 + i}`);
+    const product = rawCatalogProductToAcsProduct({
+      raw: raw({
+        variantOptions: {
+          size: [{ id: "dup", label: "eu 30" }, ...labels.map((label, i) => ({ id: `s${i}`, label }))],
+        },
+      }),
+      connectionId: CONNECTION_ID,
+      categoryPaths: [["Men"]],
+      garmentCategory: null,
+      garmentSubcategory: null,
+      sourceCategoryIds: ["cat-1"],
+    });
+
+    expect(product.sizes).toHaveLength(20);
+    expect(product.sizes?.[0]).toBe("eu 30");
+    expect(product.sizes).not.toContain("EU 30");
+  });
+
   it("extracts Material/Pattern/Gender/Age group option groups into their predefined fields", () => {
     const product = rawCatalogProductToAcsProduct({
       raw: raw({
