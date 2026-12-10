@@ -39,6 +39,15 @@ export class AcsApiError extends Error {
  */
 const MAX_REQUEST_ATTEMPTS = 4;
 const BASE_BACKOFF_MS = 250;
+/** Longest single wait between attempts. */
+const MAX_BACKOFF_MS = 30_000;
+/**
+ * Attempts for a product import. ACS's import quota is per minute and shared by every server
+ * instance draining the queue, so four quick retries (~4s) gave up while the minute was still
+ * spent: a 54,000-product publish lost 5,350 products that way. Eight attempts with the backoff
+ * capped at 30s wait out about a minute and a half, long enough for the quota to refill.
+ */
+const IMPORT_REQUEST_ATTEMPTS = 8;
 
 /** Both of these mean "rejected, not applied", so a retry cannot duplicate a write. 500 is left
  *  out on purpose: it says nothing about whether the write landed, and `userEvents:write` is the
@@ -47,10 +56,10 @@ const RETRYABLE_STATUSES = new Set([429, 503]);
 
 function backoffMs(attempt: number, retryAfter: string | null): number {
   const seconds = Number(retryAfter);
-  if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds * 1000, 30_000);
+  if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds * 1000, MAX_BACKOFF_MS);
   // Jittered, because the requests being throttled here arrive as a parallel batch — a fixed
   // delay would send the whole batch back at the same instant and trip the same quota again.
-  return BASE_BACKOFF_MS * 2 ** attempt * (1 + Math.random());
+  return Math.min(BASE_BACKOFF_MS * 2 ** attempt * (1 + Math.random()), MAX_BACKOFF_MS);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -209,10 +218,11 @@ export async function importProducts(products: AcsProduct[]): Promise<void> {
       reconciliationMode: "INCREMENTAL",
     };
     await acquireImportSlot();
-    const operation = await acsFetch<AcsOperation>(`${branchPath(config)}/products:import`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
+    const operation = await acsFetch<AcsOperation>(
+      `${branchPath(config)}/products:import`,
+      { method: "POST", body: JSON.stringify(body) },
+      { attempts: IMPORT_REQUEST_ATTEMPTS }
+    );
 
     const rejected = await awaitImportOperation(operation);
     await withMirror(async (mirror) => {
