@@ -229,7 +229,10 @@ function busiestMinute(): number {
 beforeEach(() => {
   vi.useFakeTimers();
   process.env.ACS_PROJECT_ID = "test-project";
-  delete process.env.ACS_IMPORTS_PER_MINUTE;
+  // One process holding the whole project quota to itself. Production splits it across instances
+  // (the default ceiling is the quota divided by the instance maximum); this measures what one
+  // process does with a 60-a-minute share.
+  process.env.ACS_IMPORTS_PER_MINUTE = "60";
   delete process.env.CATALOG_DRAIN_CONCURRENCY;
   resetImportSlotsForTests();
   importCalls = [];

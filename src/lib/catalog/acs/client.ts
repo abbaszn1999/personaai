@@ -155,11 +155,15 @@ function productPath(config: ReturnType<typeof getAcsConfig>, productId: string)
  * Google's default quota is 100 product imports per minute per project, and that one project
  * serves every store, the hourly reconcile and webhook edits alike. The queue drains several
  * batches at once (see `DRAIN_CONCURRENCY` in process-queue.ts), so without a ceiling of its own a
- * large publish would run straight into that quota and spend its time in 429 backoff. The default
- * leaves headroom under 100 for webhook writes and anything else calling the API; a project with a
- * raised quota sets `ACS_IMPORTS_PER_MINUTE` to match.
+ * large publish would run straight into that quota and spend its time in 429 backoff.
+ *
+ * The ceiling is per process, and production autoscales to as many as four instances, every one
+ * draining the same queue. At 60 each, three instances asked for 180 a minute and a 54,000-product
+ * publish lost 5,350 products to 429s. The default is therefore the project quota split four ways
+ * with headroom (4 × 22 = 88). A deployment with a raised quota, or a different instance ceiling,
+ * sets `ACS_IMPORTS_PER_MINUTE` to (quota × 0.9) ÷ max instances.
  */
-const DEFAULT_IMPORTS_PER_MINUTE = 60;
+const DEFAULT_IMPORTS_PER_MINUTE = 22;
 const IMPORT_WINDOW_MS = 60_000;
 
 function importsPerMinute(): number {
