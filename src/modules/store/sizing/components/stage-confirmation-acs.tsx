@@ -128,16 +128,18 @@ export function StageConfirmation({
   }
 
   const publishWorking = publishing || isRunWorking(run);
-  const publishProgress =
+  // The counts go under the button, in full: a store's catalog runs to tens of thousands of products,
+  // which a button label would squeeze.
+  const publishCounts =
     publishWorking && run?.phaseTotal && run.phaseDone !== null
-      ? ` ${Math.min(run.phaseDone, run.phaseTotal).toLocaleString()}/${run.phaseTotal.toLocaleString()}`
-      : "";
+      ? { done: Math.min(run.phaseDone, run.phaseTotal), total: run.phaseTotal }
+      : null;
   const publishLabel = publishWorking
     ? run?.stage === "resolve"
-      ? `Preparing sizing data…${publishProgress}`
+      ? "Preparing sizing data…"
       : run?.stage === "publish"
-        ? `Publishing to ACS…${publishProgress}`
-        : `Preparing catalog…${publishProgress}`
+        ? "Publishing to ACS…"
+        : "Preparing catalog…"
     : run?.publishedAt
       ? "Republish sizing"
       : "Finish & publish sizing";
@@ -208,6 +210,32 @@ export function StageConfirmation({
           </button>
         </div>
       </div>
+
+      {publishWorking && (
+        <div className="rounded-xl border border-violet-200 bg-violet-50/60 px-4 py-3" aria-live="polite">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm">
+            <span className="font-semibold text-violet-800">{publishLabel}</span>
+            {publishCounts ? (
+              <span className="font-mono font-semibold tabular-nums text-slate-800">
+                {publishCounts.done.toLocaleString()} of {publishCounts.total.toLocaleString()} products
+                <span className="ml-2 text-slate-500">
+                  ({Math.floor((publishCounts.done / publishCounts.total) * 100)}%)
+                </span>
+              </span>
+            ) : (
+              <span className="text-slate-500">Counting products…</span>
+            )}
+          </div>
+          {publishCounts && (
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-violet-100">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-violet-600 to-pink-500 transition-[width] duration-500"
+                style={{ width: `${(publishCounts.done / publishCounts.total) * 100}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {pendingConfirmation && (
         <UnresolvedPublishModal
