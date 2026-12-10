@@ -128,8 +128,11 @@ export async function runCatalogTick(): Promise<number> {
   console.log(`[catalog worker] indexed ${result.indexed}, failed ${result.failed}, ${result.remaining} remaining`);
 
   // Straight back in while there is work: `drainCatalogQueue` returns once it has used its own
-  // time budget, not because the queue is empty.
-  return result.remaining > 0 ? 0 : IDLE_POLL_MS;
+  // time budget, not because the queue is empty. Only while it could claim something, though:
+  // the depth counts messages another instance holds (or one that restarted mid-batch left
+  // invisible for the visibility timeout), and with nothing claimable "remaining > 0" made every
+  // instance re-poll the database several times a second for up to fifteen minutes.
+  return result.remaining > 0 && result.claimed > 0 ? 0 : IDLE_POLL_MS;
 }
 
 function sleep(ms: number): Promise<void> {

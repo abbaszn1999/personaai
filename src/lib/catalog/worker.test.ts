@@ -143,10 +143,17 @@ describe("runCatalogTick", () => {
 
   it("drains when work is queued and comes straight back while any remains", async () => {
     getCatalogQueueDepth.mockResolvedValue(120);
-    drainCatalogQueue.mockResolvedValue(drainResult({ indexed: 60, remaining: 60 }));
+    drainCatalogQueue.mockResolvedValue(drainResult({ claimed: 60, indexed: 60, remaining: 60 }));
 
     await expect(runCatalogTick()).resolves.toBe(0);
     expect(drainCatalogQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits rather than spins when everything queued is claimed elsewhere", async () => {
+    getCatalogQueueDepth.mockResolvedValue(50);
+    drainCatalogQueue.mockResolvedValue(drainResult({ claimed: 0, remaining: 50 }));
+
+    await expect(runCatalogTick()).resolves.toBeGreaterThan(0);
   });
 
   it("idles once the queue empties", async () => {
