@@ -465,7 +465,7 @@ export const useStoreConnectionStore = create<StoreConnectionState>((set, get) =
     }
   },
 
-  saveSizeTypes: async ({ default: nextDefault, overrides: nextOverrides }) => {
+  saveSizeTypes: async ({ default: nextDefault, overrides: nextOverrides, labelRules: nextLabelRules }) => {
     const previous = get().storeSizeSettings;
     // Merged client-side into the one whole-document field the API now takes — the caller may
     // touch only the default or only the overrides, same independence the two columns used to give
@@ -474,6 +474,8 @@ export const useStoreConnectionStore = create<StoreConnectionState>((set, get) =
       default: nextDefault ?? previous.default,
       overrides: nextOverrides ?? previous.overrides,
     };
+    const labelRules = nextLabelRules ?? previous.labelRules;
+    if (labelRules && Object.keys(labelRules).length > 0) merged.labelRules = labelRules;
 
     set({ storeSizeSettings: merged });
 

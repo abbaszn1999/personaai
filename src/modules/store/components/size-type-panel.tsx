@@ -1,9 +1,17 @@
 "use client";
 
 import * as React from "react";
-import { ChevronDown, Globe2, Loader2, Plus, Settings2, Trash2 } from "lucide-react";
+import { ArrowRight, ChevronDown, Globe2, ListChecks, Loader2, Plus, Settings2, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
-import { SIZE_TYPES, SIZE_TYPE_EXAMPLES, SIZE_TYPE_LABELS, isSizeType, type SizeType } from "@/lib/sizing/size-types";
+import {
+  MAX_SIZE_LABEL_RULES,
+  SIZE_TYPES,
+  SIZE_TYPE_EXAMPLES,
+  SIZE_TYPE_LABELS,
+  isSizeType,
+  sizeLabelRuleKey,
+  type SizeType,
+} from "@/lib/sizing/size-types";
 import { useStoreConnectionStore } from "@/modules/store/store";
 import { MappingSelect, type SelectOption } from "./mapping-select";
 
@@ -108,6 +116,8 @@ export function SizeTypePanel({ brands }: { brands: readonly OverridableBrand[] 
         it does not convert your labels into other systems.
       </p>
 
+      <SizeLabelRulesPanel />
+
       {open && (
         <div className="space-y-2 rounded-xl border border-[var(--color-brand)]/25 bg-[var(--color-surface-base)] p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -194,6 +204,155 @@ export function SizeTypePanel({ brands }: { brands: readonly OverridableBrand[] 
               </div>
             )
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The merchant's own rules for size labels Persona cannot read by itself: `Size 1` is `XS`,
+ * `Petite 8` is `8`. Common forms such as `UK 16 (L)`, `30R UK (S)` or `9–10 YEARS` are already
+ * understood, so this is only for the odd labels a single store invents.
+ */
+function SizeLabelRulesPanel() {
+  const rules = useStoreConnectionStore((s) => s.storeSizeSettings.labelRules);
+  const saveSizeTypes = useStoreConnectionStore((s) => s.saveSizeTypes);
+  const [open, setOpen] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
+  const [from, setFrom] = React.useState("");
+  const [to, setTo] = React.useState("");
+
+  const entries = Object.entries(rules ?? {});
+  const fromClean = from.trim();
+  const toClean = to.trim();
+  const duplicate = entries.some(([existing]) => sizeLabelRuleKey(existing) === sizeLabelRuleKey(fromClean));
+  const invalid = fromClean.includes(",") || toClean.includes(",");
+  const canAdd =
+    fromClean.length > 0 && toClean.length > 0 && !duplicate && !invalid && entries.length < MAX_SIZE_LABEL_RULES;
+
+  async function commit(next: Record<string, string>) {
+    setSaving(true);
+    await saveSizeTypes({ labelRules: next });
+    setSaving(false);
+  }
+
+  function addRule() {
+    if (!canAdd) return;
+    void commit({ ...(rules ?? {}), [fromClean]: toClean });
+    setFrom("");
+    setTo("");
+  }
+
+  function removeRule(label: string) {
+    const next = { ...(rules ?? {}) };
+    delete next[label];
+    void commit(next);
+  }
+
+  const inputClass =
+    "min-w-0 flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-card)] px-2.5 py-1 text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:border-[var(--color-brand)] focus:outline-none";
+
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors",
+          entries.length > 0 || open
+            ? "border-[var(--color-brand)]/30 bg-[var(--color-brand-light)] text-[var(--color-text-primary)]"
+            : "border-[var(--color-border)] bg-[var(--color-surface-base)] text-[var(--color-text-secondary)] hover:border-[var(--color-border-strong)]"
+        )}
+      >
+        <ListChecks className="h-3.5 w-3.5 text-[var(--color-brand)]" />
+        Size label rules
+        <span className="text-[10px] font-normal text-[var(--color-text-muted)]">(optional)</span>
+        {entries.length > 0 && (
+          <span className="rounded-full bg-[var(--color-brand)] px-1.5 text-[10px] font-bold text-[var(--color-text-inverse)]">
+            {entries.length}
+          </span>
+        )}
+        {saving && <Loader2 className="h-3 w-3 animate-spin text-[var(--color-text-muted)]" />}
+        <ChevronDown className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
+      </button>
+
+      {open && (
+        <div className="space-y-2 rounded-xl border border-[var(--color-brand)]/25 bg-[var(--color-surface-base)] p-3">
+          <p className="text-[11px] leading-relaxed text-[var(--color-text-muted)]">
+            For size labels Persona can&apos;t read on its own. Labels like <span className="font-semibold">UK 16 (L)</span>,{" "}
+            <span className="font-semibold">EU 38 (M)</span>, <span className="font-semibold">30R UK (S)</span> and{" "}
+            <span className="font-semibold">9–10 YEARS</span> are already understood — add a rule only for a label your
+            store writes its own way.
+          </p>
+
+          {entries.length > 0 ? (
+            <div className="space-y-1.5">
+              {entries.map(([label, readAs]) => (
+                <div
+                  key={label}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-card)] px-2.5 py-1.5 text-xs"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate font-bold text-[var(--color-text-primary)]">{label}</span>
+                    <ArrowRight className="h-3 w-3 shrink-0 text-[var(--color-text-muted)]" />
+                    <span className="truncate font-semibold text-[var(--color-brand)]">{readAs}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeRule(label)}
+                    title={`Remove the rule for ${label}`}
+                    aria-label={`Remove the size label rule for ${label}`}
+                    className="shrink-0 rounded p-1 text-[var(--color-text-muted)] transition-colors hover:text-[var(--color-error)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-lg border border-dashed border-[var(--color-border)] bg-[var(--color-surface-card)] py-2 text-center text-[11px] italic text-[var(--color-text-muted)]">
+              No rules. Every size label is read as written.
+            </p>
+          )}
+
+          <form
+            className="flex items-center gap-1.5 pt-0.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              addRule();
+            }}
+          >
+            <input
+              value={from}
+              onChange={(event) => setFrom(event.target.value)}
+              placeholder="Store label, e.g. Size 1"
+              aria-label="Size label as your store writes it"
+              maxLength={60}
+              className={inputClass}
+            />
+            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-muted)]" />
+            <input
+              value={to}
+              onChange={(event) => setTo(event.target.value)}
+              placeholder="Read as, e.g. XS"
+              aria-label="The size Persona should read it as"
+              maxLength={60}
+              className={inputClass}
+            />
+            <button
+              type="submit"
+              disabled={!canAdd}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--color-brand)] px-3 py-1 text-xs font-bold text-[var(--color-text-inverse)] transition-transform hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Plus className="h-3 w-3" />
+              Add
+            </button>
+          </form>
+          {duplicate && fromClean && (
+            <p className="text-[11px] text-[var(--color-error)]">There is already a rule for {fromClean}.</p>
+          )}
+          {invalid && <p className="text-[11px] text-[var(--color-error)]">A size label can&apos;t contain a comma.</p>}
         </div>
       )}
     </div>

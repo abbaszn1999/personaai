@@ -19,16 +19,35 @@ const ALPHA_FORMS: Record<string, string> = {
   "EXTRA LARGE": "XL",
   "X LARGE": "XL",
   XLARGE: "XL",
+  // Stores that space the letters out: `X S`, `X L`.
+  "X S": "XS",
+  "X L": "XL",
   XL: "XL",
 };
 
 const ONE_SIZE_FORMS = new Set(["ONE SIZE", "ONE SIZE FITS ALL", "OSFA", "FREE SIZE", "TU", "UNI"]);
+// `UK 10`, `UK-10`, `UK:10`, and the unspaced `UK10` (only before a digit, so `USB` or `EUR` words
+// are never read as a prefix).
 const REGIONAL_PREFIX =
-  /^(US|UK|EU|FR|IT|DE|ES|AU|JP|CN|KR|RU)(?:\s*[-:]\s*|\s+)(.+)$/;
+  /^(US|UK|EU|FR|IT|DE|ES|AU|JP|CN|KR|RU)(?:\s*[-:]\s*|\s+|(?=\d))(.+)$/;
+
+/**
+ * Merchants that put the region after the size: `30R UK (S)`, `36 UK`. The trailing R/S/L is the
+ * trouser leg length (regular/short/long), which no waist chart row carries, so it is dropped and the
+ * label is rewritten to the prefixed form every other reader understands: `UK 30 (S)`.
+ */
+const REGIONAL_SUFFIX = /^(\d{2,3}(?:\.\d)?)\s*[RSL]?\s+(US|UK|EU|FR|IT|DE|ES|AU|JP|CN|KR|RU)\b\s*(.*)$/;
+
+function regionFirst(surface: string): string {
+  const suffixed = surface.match(REGIONAL_SUFFIX);
+  return suffixed ? `${suffixed[2]} ${suffixed[1]} ${suffixed[3]}`.trim() : surface;
+}
 
 function normalizeSurface(label: string): string {
   return normalizeSizeLabel(
     label
+      // En/em dashes and minus signs (`9–10 YEARS`) are the same separator as `-`.
+      .replace(/[‐-―−]/g, "-")
       .replace(/[½]/g, ".5")
       .replace(/[¼]/g, ".25")
       .replace(/[¾]/g, ".75")
@@ -58,6 +77,13 @@ function canonicalSimple(value: string): string {
   if (xLarge) return `${"X".repeat(Number(xLarge[1]))}L`;
   const wordsLarge = normalized.match(/^(XX|XXX|XXXX)\s*(?:-\s*)?LARGE$/);
   if (wordsLarge) return `${wordsLarge[1]}L`;
+  const countedLarge = normalized.match(/^([2-6])\s*X\s*(?:-\s*)?LARGE$/);
+  if (countedLarge) return `${"X".repeat(Number(countedLarge[1]))}L`;
+  // Tailoring and denim lengths: `38R`, `38 R`, `36L`. The chest or waist is the size; the
+  // regular/short/long letter is a leg or body length no measurement row carries. Only from 28 up,
+  // so a kids `10L` or `2S` is never read this way.
+  const lengthed = normalized.match(/^(\d{2})\s*[RSL]$/);
+  if (lengthed && Number(lengthed[1]) >= 28) return lengthed[1];
   const wordsSmall = normalized.match(/^(XX|XXX)\s*(?:-\s*)?SMALL$/);
   if (wordsSmall) return `${wordsSmall[1]}S`;
 
@@ -109,16 +135,49 @@ export function expandedRangeLabels(label: string, key?: SizeAliasKey): string[]
 }
 
 /**
+ * The size system a label names for itself: `UK 16 (L)`, `UK10`, `30R UK (S)` are `uk`; `EU 38 (M)`
+ * is `eu`. Null for a label that names none (`M`, `32`, `9-10 YEARS`).
+ *
+ * A prefix is the merchant stating the system on the label itself, which is stronger evidence than
+ * the store-wide declaration: a store declared Alpha whose dresses read `UK 16 (L)` is selling UK
+ * sizes, and `16` belongs in the chart's UK column, not nowhere.
+ */
+export function labelRegionKey(label: string): SizeAliasKey | null {
+  return labelOwnSystem(label)?.key ?? null;
+}
+
+/**
+ * A label that names its own system, split into its parts: `UK 16 (L)` is `{ key: "uk", sized:
+ * "UK 16", letter: "L" }`. `sized` keeps the prefix so it is read in that system only; `letter` is
+ * the bracketed second opinion, null when there is none.
+ *
+ * They are kept apart because the bracket is the weaker of the two: `UK 14 (L)` and `UK 16 (L)` are
+ * both `L`, and a letters-only chart would otherwise accept `UK 4 (XS)` as if `XS` were a UK size.
+ */
+export function labelOwnSystem(label: string): { key: SizeAliasKey; sized: string; letter: string | null } | null {
+  const surface = regionFirst(normalizeSurface(label).replace(/^(?:SIZE|TALLA|TAILLE)\s*[-:]?\s+/, ""));
+  const regional = surface.match(REGIONAL_PREFIX);
+  if (!regional) return null;
+  const bracketed = surface.match(/^(.+?)\s*\(([^)]+)\)$/);
+  return {
+    key: regional[1].toLowerCase() as SizeAliasKey,
+    sized: bracketed ? bracketed[1] : surface,
+    letter: bracketed ? bracketed[2].trim() : null,
+  };
+}
+
+/**
  * Equivalent comparison forms for a merchant or chart size label.
  *
  * `declaredKey` controls regional prefix stripping. A US store may strip `US 8`, but `EU 38`
  * deliberately remains prefixed and therefore cannot accidentally match the US column.
  */
 export function sizeLabelCandidates(label: string, declaredKey?: SizeAliasKey): string[] {
-  let surface = normalizeSurface(label);
+  // A stray full stop or comma after the label (`2XL.`) is punctuation, not part of the size.
+  let surface = normalizeSurface(label).replace(/\s*[.,;]+$/, "");
   if (!surface) return [];
 
-  surface = surface.replace(/^(?:SIZE|TALLA|TAILLE)\s*[-:]?\s+/, "");
+  surface = regionFirst(surface.replace(/^(?:SIZE|TALLA|TAILLE)\s*[-:]?\s+/, ""));
 
   const regional = surface.match(REGIONAL_PREFIX);
   if (regional) {

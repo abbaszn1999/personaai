@@ -2,7 +2,7 @@ import type { StoreConnectionRow } from "@/lib/db/store-connections";
 import type { BrandType } from "@/lib/db/sizing-coverage";
 import type { SizingChartRow } from "@/lib/db/sizing-charts";
 import { canonicalLeafKey, personaSizingGroup } from "@/modules/store/mapping/persona-taxonomy";
-import { canonicalLabelForRow, matchRawFormat } from "./canonical";
+import { canonicalLabelForMatch, matchRawFormat, type LabelMatch } from "./canonical";
 import {
   brandMappingIsCurrent,
   resolveChartBrandKey,
@@ -11,7 +11,7 @@ import {
 import { chartKey, normalizeSizeLabel, splitRawSizeValue } from "./keys";
 import { UNSUPPORTED_SOURCES } from "./seeds/unsupported-sources";
 import type { SizeSettings } from "./size-types";
-import { sizeTypeFor, type SizeType } from "./size-types";
+import { sizeLabelRuleKey, sizeTypeFor, type SizeLabelRules, type SizeType } from "./size-types";
 import type { ChartApplicability, SizeChartRow } from "./chart-schema";
 import { isSizingGroup } from "./measurements";
 import {
@@ -35,6 +35,14 @@ export const PRODUCT_CHART_STATUSES = [
 ] as const;
 
 export type ProductChartStatus = (typeof PRODUCT_CHART_STATUSES)[number];
+
+/**
+ * Bump whenever the same products and charts can resolve differently (a new label form, a new way of
+ * choosing a chart). Saved previews fingerprint it, so a deploy that changes matching recounts them
+ * instead of showing a count the new code would no longer give.
+ *   2: labels that name their own system (`UK 16 (L)`), and regular + plus tables joined.
+ */
+export const RESOLVER_REVISION = 2;
 
 export interface SizingResolutionContext {
   brandTypes: Map<string, BrandType>;
@@ -167,20 +175,43 @@ function narrowByPriority<T extends { chart: SizingChartRow }>(
  */
 const chartMatchMemo = new WeakMap<SizingChartRow, Map<string, ReturnType<typeof matchRawFormat>>>();
 
+/** A store's label rules as a reader, and an id for them that the match memo can key on. */
+interface LabelRuleReader {
+  id: string;
+  readAs: (label: string) => string | undefined;
+}
+
+const ruleReaders = new WeakMap<SizeLabelRules, LabelRuleReader>();
+
+function labelRuleReader(rules: SizeLabelRules | undefined): LabelRuleReader | undefined {
+  if (!rules || Object.keys(rules).length === 0) return undefined;
+  let reader = ruleReaders.get(rules);
+  if (!reader) {
+    const byKey = new Map(Object.entries(rules).map(([from, to]) => [sizeLabelRuleKey(from), to]));
+    reader = {
+      id: JSON.stringify([...byKey].sort()),
+      readAs: (label) => byKey.get(sizeLabelRuleKey(label)),
+    };
+    ruleReaders.set(rules, reader);
+  }
+  return reader;
+}
+
 function matchChartRows(
   rawSizeFormat: string,
   chart: SizingChartRow,
   sizeType: SizeType,
+  rules?: LabelRuleReader,
 ): ReturnType<typeof matchRawFormat> {
   let byFormat = chartMatchMemo.get(chart);
   if (!byFormat) {
     byFormat = new Map();
     chartMatchMemo.set(chart, byFormat);
   }
-  const key = `${sizeType}\u0000${rawSizeFormat}`;
+  const key = `${sizeType}\u0000${rawSizeFormat}\u0000${rules?.id ?? ""}`;
   let matched = byFormat.get(key);
   if (!matched) {
-    matched = matchRawFormat(rawSizeFormat, chart.chartRows, sizeType);
+    matched = matchRawFormat(rawSizeFormat, chart.chartRows, sizeType, rules?.readAs);
     byFormat.set(key, matched);
   }
   return matched;
@@ -202,6 +233,89 @@ function unresolved(
  * No assignment record or SKU override is consulted: `covers_leaves` is the sole chart-routing
  * truth. Zero and several claimants are both explicit unresolved outcomes.
  */
+const EXTENSION_FIT_TAGS = new Set(["plus", "curve"]);
+
+/** A variant name without its plus/curve word: `Men Plus Tops` and `Men Tops` are one table, split. */
+function extensionBaseName(variantName: string): string {
+  return variantName
+    .toLowerCase()
+    .replace(/\b(plus|curve)\b/g, " ")
+    .replace(/[()]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isExtensionOf(extension: SizingChartRow, regular: SizingChartRow): boolean {
+  const tags = variantTags(extension.variantName).fit;
+  return (
+    extension !== regular &&
+    tags.length > 0 &&
+    tags.every((tag) => EXTENSION_FIT_TAGS.has(tag)) &&
+    extension.audience === regular.audience &&
+    extension.sizingCategory === regular.sizingCategory &&
+    extensionBaseName(extension.variantName) === extensionBaseName(regular.variantName)
+  );
+}
+
+const joinedChartMemo = new WeakMap<SizingChartRow, Map<SizingChartRow, SizingChartRow>>();
+
+function joinedChart(regular: SizingChartRow, extension: SizingChartRow): SizingChartRow {
+  let byExtension = joinedChartMemo.get(regular);
+  if (!byExtension) {
+    byExtension = new Map();
+    joinedChartMemo.set(regular, byExtension);
+  }
+  let joined = byExtension.get(extension);
+  if (!joined) {
+    joined = {
+      ...regular,
+      variantName: `${regular.variantName} + ${extension.variantName}`,
+      chartRows: [...regular.chartRows, ...extension.chartRows],
+    };
+    byExtension.set(extension, joined);
+  }
+  return joined;
+}
+
+/**
+ * A brand that prints one size run as two tables: `Men Tops` (XS-XL) and `Men Plus Tops` (2XL-5XL).
+ * A product sold XS-5XL is fully covered by neither, so it would get no chart at all. When exactly
+ * one regular chart plus its own plus/curve table together place every label, the product resolves
+ * to the two joined — each size measured from the table that prints it, the regular one first.
+ *
+ * Only for a product that states no fit line (a plus-line product already reaches the plus chart on
+ * its own), and only between a chart and its same-named plus/curve twin: never two unrelated charts.
+ */
+function joinWithExtendedSizes(
+  rawSizeFormat: string,
+  candidateMatches: ReadonlyArray<{ chart: SizingChartRow; matched: ReturnType<typeof matchRawFormat> }>,
+  claimants: readonly SizingChartRow[],
+  sizeType: SizeType,
+  rules: LabelRuleReader | undefined,
+): { chart: SizingChartRow; matched: ReturnType<typeof matchRawFormat> } | null {
+  const joins: Array<{ chart: SizingChartRow; matched: ReturnType<typeof matchRawFormat> }> = [];
+  for (const { chart: regular, matched } of candidateMatches) {
+    if (variantTags(regular.variantName).fit.length > 0) continue;
+    if (!matched.matches.some((match) => match.row !== null)) continue;
+    for (const extension of claimants) {
+      if (!isExtensionOf(extension, regular)) continue;
+      const extended = matchChartRows(rawSizeFormat, extension, sizeType, rules);
+      const matches = matched.matches.map((match, index) => (match.row ? match : extended.matches[index]));
+      if (!matches.every((match) => match.row !== null)) continue;
+      joins.push({
+        chart: joinedChart(regular, extension),
+        matched: {
+          raw: rawSizeFormat,
+          matches,
+          fullyMatched: true,
+          needsReview: matches.some((match) => match.matchedVia === null),
+        },
+      });
+    }
+  }
+  return joins.length === 1 ? joins[0] : null;
+}
+
 export function resolveProductChart(
   input: ProductChartInput,
   context: SizingResolutionContext,
@@ -278,13 +392,23 @@ export function resolveProductChart(
   // Size-system overrides are chosen in Stage 1, before canonical brand mapping exists, so they
   // remain keyed by the raw store brand even when the shared chart is keyed canonically.
   const sizeType = input.sizeType ?? sizeTypeFor(input.brandKey, context.sizeSettings);
+  const rules = labelRuleReader(context.sizeSettings.labelRules);
   const candidateMatches = selectable.map((chart) => ({
     chart,
-    matched: matchChartRows(input.rawSizeFormat!, chart, sizeType),
+    matched: matchChartRows(input.rawSizeFormat!, chart, sizeType, rules),
   }));
   let fullyMatched = candidateMatches.filter(({ matched }) => matched.fullyMatched);
+  if (fullyMatched.length > 1) {
+    // A chart that places `UK 16 (L)` by its 16 is better evidence than one that only places its L.
+    const byNumber = fullyMatched.filter(({ matched }) => !matched.matches.some((match) => match.viaBracket));
+    if (byNumber.length > 0) fullyMatched = byNumber;
+  }
   if (fullyMatched.length > 1) fullyMatched = narrowByPriority(fullyMatched, input);
   if (fullyMatched.length > 1) return unresolved("ambiguous", leafKey, canonicalBrandKey);
+  if (fullyMatched.length === 0 && !input.fitClass) {
+    const joined = joinWithExtendedSizes(input.rawSizeFormat, candidateMatches, claimants, sizeType, rules);
+    if (joined) fullyMatched = [joined];
+  }
   if (fullyMatched.length === 0) {
     // Report against the candidate chart that came closest, not the union of every candidate:
     // a label another chart resolves is not "unmatched" for the chart that would be chosen.
@@ -316,6 +440,7 @@ export function resolveProductChart(
   const publishedMatches = purchasable
     ? matched.matches.filter((match) => purchasable.has(comparableLabel(match.raw)))
     : matched.matches;
+  const canonicalFor = (match: LabelMatch) => canonicalLabelForMatch(match, sizeType);
 
   return {
     status: "matched",
@@ -323,10 +448,10 @@ export function resolveProductChart(
     canonicalBrandKey,
     chart,
     chartKey: chartKey(canonicalBrandKey, leafGroup, chart.variantName, sizeType, chart.version),
-    canonicalSizes: publishedMatches.map((match) => canonicalLabelForRow(match.row!, sizeType)),
+    canonicalSizes: publishedMatches.map(canonicalFor),
     sizeMatches: publishedMatches.map((match) => ({
       raw: match.raw,
-      canonical: canonicalLabelForRow(match.row!, sizeType),
+      canonical: canonicalFor(match),
       row: match.row!,
     })),
     needsReview: matched.needsReview,

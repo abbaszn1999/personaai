@@ -12,6 +12,7 @@ import { createCatalogPager } from "@/lib/catalog/pager";
 import type { RawCatalogProduct } from "@/lib/catalog/sync-types";
 import {
   loadSizingResolutionContext,
+  RESOLVER_REVISION,
   type ProductChartStatus,
   type SizingResolutionContext,
 } from "@/lib/sizing/product-chart";
@@ -249,6 +250,7 @@ function fingerprintFor(
   const charts = (rows: SizingResolutionContext["sharedCharts"]) =>
     rows.map((chart) => [chart.id, chart.version, chart.updatedAt]).sort();
   const payload = JSON.stringify([
+    RESOLVER_REVISION,
     runId,
     // A re-scan can keep its run; the rewritten product snapshot is what says it happened.
     snapshotMarker ?? `unknown:${Date.now()}`,

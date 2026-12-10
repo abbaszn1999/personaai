@@ -97,6 +97,7 @@ vi.mock("@/lib/db/sizing-runs", () => ({
   getAcsPublishStampId: async () => "run-1",
 }));
 vi.mock("@/lib/sizing/product-chart", () => ({
+  RESOLVER_REVISION: 2,
   loadSizingResolutionContext: async () => ({
     brandMappingCurrent: true,
     brandTypes: new Map(),

@@ -69,3 +69,20 @@ describe("parseSizeSettings", () => {
     });
   });
 });
+
+describe("parseSizeSettings label rules", () => {
+  it("keeps a store without rules exactly as before (no labelRules key)", () => {
+    expect(parseSizeSettings({ default: "Alpha", overrides: {} })).toEqual({ default: "Alpha", overrides: {} });
+    expect(parseSizeSettings({ default: "Alpha", overrides: {}, labelRules: {} })).toEqual({ default: "Alpha", overrides: {} });
+  });
+
+  it("keeps valid rules and drops empty, duplicate, comma and non-string ones", () => {
+    expect(
+      parseSizeSettings({
+        default: "Alpha",
+        overrides: {},
+        labelRules: { " Size 1 ": " XS ", "size  1": "S", "": "M", "Size 2": "", "A,B": "M", "Size 3": 3, "Size 4": "L" },
+      }).labelRules,
+    ).toEqual({ "Size 1": "XS", "Size 4": "L" });
+  });
+});

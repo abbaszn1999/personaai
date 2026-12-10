@@ -365,4 +365,82 @@ describe("resolveProductChart", () => {
     expect(resolveProductChart({ ...product, rawSizeFormat: "SMALL,XXXXS" }, ctx).status)
       .toBe("sizes-unresolved");
   });
+describe("regular + plus tables printed separately", () => {
+    const leaf = "men:top:t-shirt";
+    const regular = chart({
+      id: "regular", brandKey: "tom_tailor", variantName: "Men Tops", audience: "mens", coversLeaves: [leaf],
+      chartRows: ["XS", "S", "M", "L", "XL"].map((size, index) => ({ size, aliases: { alpha: size }, chest_min: 80 + index * 6, chest_max: 86 + index * 6 })),
+    });
+    const plus = chart({
+      id: "plus", brandKey: "tom_tailor", variantName: "Men Plus Tops", audience: "mens", coversLeaves: [leaf],
+      chartRows: ["2XL", "3XL", "4XL", "5XL"].map((size, index) => ({ size, aliases: { alpha: size }, chest_min: 110 + index * 6, chest_max: 116 + index * 6 })),
+    });
+    const tall = chart({ id: "tall", brandKey: "tom_tailor", variantName: "Men Tall Tops", audience: "mens", coversLeaves: [leaf],
+      chartRows: ["S", "M", "L", "XL", "XXL"].map((size) => ({ size, aliases: { alpha: size } })) });
+    const men = { ...product, primaryPersonaLeafKey: leaf };
+
+    it("joins a regular chart with its own plus table when neither covers every size alone", () => {
+      const result = resolveProductChart({ ...men, rawSizeFormat: "XS,S,M,L,XL,2XL,3XL,4XL,5XL" }, context("global", { sharedCharts: [regular, plus, tall] }));
+      expect(result.status).toBe("matched");
+      if (result.status !== "matched") return;
+      expect(result.chart.variantName).toBe("Men Tops + Men Plus Tops");
+      expect(result.chartKey).toBe("tom_tailor|tops|men_tops_men_plus_tops|alpha|v1");
+      expect(result.sizeMatches.map((match) => match.row.chest_min)).toEqual([80, 86, 92, 98, 104, 110, 116, 122, 128]);
+    });
+
+    it("keeps the regular chart alone when it covers every size", () => {
+      const result = resolveProductChart({ ...men, rawSizeFormat: "S,M,L" }, context("global", { sharedCharts: [regular, plus] }));
+      expect(result.status === "matched" && result.chart.variantName).toBe("Men Tops");
+    });
+
+    it("never joins two unrelated charts", () => {
+      const other = { ...plus, id: "other", variantName: "Men Plus Outerwear" };
+      expect(resolveProductChart({ ...men, rawSizeFormat: "S,3XL" }, context("global", { sharedCharts: [regular, other] })).status)
+        .toBe("sizes-unresolved");
+    });
+
+    it("stays unresolved when a size is in neither table", () => {
+      expect(resolveProductChart({ ...men, rawSizeFormat: "S,3XL,7XL" }, context("global", { sharedCharts: [regular, plus] })).status)
+        .toBe("sizes-unresolved");
+    });
+  });
+
+  it("prefers the chart that places UK sizes by number over a letters-only chart", () => {
+    const numeric = chart({ id: "numeric", variantName: "Women", chartRows: ["4", "6", "8"].map((size) => ({ size, aliases: { us: String(Number(size) - 4) } })) });
+    const letters = chart({ id: "letters", variantName: "Women Alpha", chartRows: ["XS", "S", "M"].map((size) => ({ size, aliases: { alpha: size } })) });
+    const result = resolveProductChart({ ...product, rawSizeFormat: "UK4 (XS),UK6 (S),UK8 (S)" }, context("global", { sharedCharts: [letters, numeric] }));
+    expect(result.status === "matched" && result.chart.id).toBe("numeric");
+  });
+
+  it("publishes the store's own UK number even when the chart row is a range", () => {
+    const ranged = chart({ chartRows: [
+      { size: "XS", aliases: { uk: ["4", "6"], alpha: "XS" } },
+      { size: "S", aliases: { uk: ["8", "10"], alpha: "S" } },
+    ] });
+    const result = resolveProductChart({ ...product, rawSizeFormat: "UK 6 (XS),UK 10 (S)" }, context("global", { sharedCharts: [ranged] }));
+    expect(result.status === "matched" && result.canonicalSizes).toEqual(["6", "10"]);
+  });
+
+  it("reads a label through the store's own rule but keeps the store's label", () => {
+    const ctx = context("global", { sizeSettings: { default: "Alpha", overrides: {}, labelRules: { "size 1": "S", "Size 2": "M" } } });
+    const result = resolveProductChart({ ...product, rawSizeFormat: "Size 1,SIZE 2" }, ctx);
+    expect(result.status).toBe("matched");
+    if (result.status !== "matched") return;
+    expect(result.sizeMatches.map((match) => [match.raw, match.canonical])).toEqual([["SIZE 1", "S"], ["SIZE 2", "M"]]);
+    expect(resolveProductChart({ ...product, rawSizeFormat: "Size 1,SIZE 2" }, context()).status).toBe("sizes-unresolved");
+  });
+
+  it("publishes a UK-labelled size in the UK system in an Alpha store", () => {
+    const uk = chart({ chartRows: [
+      { size: "14", aliases: { eu: "42", alpha: "L" }, chest_min: 96, chest_max: 100 },
+      { size: "16", aliases: { eu: "44", alpha: "L" }, chest_min: 100, chest_max: 106 },
+    ] });
+    const result = resolveProductChart({ ...product, rawSizeFormat: "UK 14 (L),UK 16 (L)" }, context("global", { sharedCharts: [uk] }));
+    expect(result.status).toBe("matched");
+    if (result.status !== "matched") return;
+    expect(result.canonicalSizes).toEqual(["14", "16"]);
+    expect(result.sizeMatches.map((match) => match.raw)).toEqual(["UK 14 (L)", "UK 16 (L)"]);
+    expect(result.needsReview).toBe(false);
+  });
 });
+

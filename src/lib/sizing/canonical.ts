@@ -6,7 +6,7 @@ import {
   type SizeChartRow,
 } from "./chart-schema";
 import { normalizeSizeLabel, splitRawSizeValue } from "./keys";
-import { expandedRangeLabels, sizeLabelCandidates } from "./size-label-forms";
+import { expandedRangeLabels, labelOwnSystem, sizeLabelCandidates } from "./size-label-forms";
 import { sizeTypeAliasKey, type SizeType } from "./size-types";
 
 /**
@@ -39,6 +39,11 @@ export interface LabelMatch {
   /** Which key produced the match, or `null` for a pass-3 widened match that answered to no
    *  system in particular that the store declared. */
   matchedVia: SizeAliasKey | null;
+  /** Placed only by the bracketed letter of a label that names another system (`UK 16 (L)` by its
+   *  `L`): a weaker match than the number, so a chart placed by numbers is preferred over it. */
+  viaBracket?: true;
+  /** Set when a store label rule changed how this label was read: the label it was matched as. */
+  readAs?: string;
 }
 
 /**
@@ -94,6 +99,23 @@ export function matchLabel(rawLabel: string, rows: readonly SizeChartRow[], size
     }
   }
 
+  // The label names its own system (`UK 16 (L)`, `EU 38 (M)`): match it in that column of the chart,
+  // the number first. Only when no row carries that number is the bracketed letter tried against
+  // the alpha column — `UK 14 (L)` and `UK 16 (L)` are both `L`, so the letter is the weaker answer.
+  const own = labelOwnSystem(rawLabel);
+  if (own && own.key !== declaredKey) {
+    for (const row of rows) {
+      if (matchesKey(row, own.key, own.sized, own.key)) return { raw: rawLabel, row, matchedVia: own.key };
+    }
+    if (own.letter) {
+      for (const row of rows) {
+        if (matchesKey(row, "alpha", own.letter, "alpha")) {
+          return { raw: rawLabel, row, matchedVia: "alpha", viaBracket: true };
+        }
+      }
+    }
+  }
+
   if (declaredKey !== "alpha") {
     for (const row of rows) {
       if (matchesKey(row, "alpha", rawLabel, declaredKey)) {
@@ -101,6 +123,10 @@ export function matchLabel(rawLabel: string, rows: readonly SizeChartRow[], size
       }
     }
   }
+
+  // A label that names its system, or a tailoring length (`38R`), is a number in one known scale:
+  // it is never read from whichever other column happens to print the same digits.
+  if ((own && own.key !== declaredKey) || LENGTHED_SIZE.test(normalizeSizeLabel(rawLabel))) return { raw: rawLabel, row: null, matchedVia: null };
 
   for (const row of rows) {
     if (rowLabels(row).some((label) => labelsOverlap(rawLabel, declaredKey, label, declaredKey))) {
@@ -110,6 +136,8 @@ export function matchLabel(rawLabel: string, rows: readonly SizeChartRow[], size
 
   return { raw: rawLabel, row: null, matchedVia: null };
 }
+
+const LENGTHED_SIZE = /^\d{2}\s*[RSL]$/;
 
 /** One coverage row's raw format (`"S,M,L"`) resolved label-by-label against one chart. */
 export interface RawFormatMatch {
@@ -124,6 +152,24 @@ export interface RawFormatMatch {
 /** The label from the merchant's declared system that should be published back for this row. */
 export function canonicalLabelForRow(row: SizeChartRow, sizeType: SizeType): string {
   return preferredAliasLabel(row.aliases?.[sizeTypeAliasKey(sizeType)]) ?? row.size;
+}
+
+/**
+ * The label to publish for one matched stock label. A label that named its own system and was placed
+ * by its number (`UK 6 (XS)`) is published as that number in that system (`6`): it is exactly the
+ * size the shopper buys, where the declared system's label for the row (`XS`, or a chart cell such as
+ * `4-6`) can be shared by neighbouring sizes.
+ */
+export function canonicalLabelForMatch(match: LabelMatch, sizeType: SizeType): string {
+  const declaredKey = sizeTypeAliasKey(sizeType);
+  if (match.row && match.matchedVia && !match.viaBracket && match.matchedVia !== declaredKey) {
+    const own = labelOwnSystem(match.readAs ?? match.raw);
+    if (own && own.key === match.matchedVia) {
+      const sized = sizeLabelCandidates(own.sized, own.key)[0];
+      if (sized) return sized;
+    }
+  }
+  return canonicalLabelForRow(match.row!, sizeType);
 }
 
 /**
@@ -154,8 +200,44 @@ export function sharedSizeLabels(left: readonly SizeChartRow[], right: readonly 
   return [...shared];
 }
 
-export function matchRawFormat(raw: string, rows: readonly SizeChartRow[], sizeType: SizeType): RawFormatMatch {
-  const matches = splitRawSizeValue(raw).map((label) => matchLabel(label, rows, sizeType));
+export function matchRawFormat(
+  raw: string,
+  rows: readonly SizeChartRow[],
+  sizeType: SizeType,
+  /** The store's own label rules (`Size 1` -> `XS`): each label is matched as its rule reads it,
+   *  and keeps the store's label as `raw`, so stock, cart and published rows still name it. */
+  readAs?: (label: string) => string | undefined,
+): RawFormatMatch {
+  const labels = splitRawSizeValue(raw).map((label) => ({ label, read: readAs?.(label) ?? label }));
+  // One size run is written in one system. When every label that names a system names the same one
+  // (`36R UK (XL)`, then plain `38R`, `40R`), the plain labels are read in it first: otherwise `44`
+  // falls through to whichever column happens to print a 44 (EU 44 is UK 28).
+  const named = new Set(labels.map(({ read }) => labelOwnSystem(read)?.key).filter((key) => key !== undefined));
+  const runKey = named.size === 1 ? [...named][0] : null;
+  let matches = labels.map(({ label, read }): LabelMatch => {
+    if (runKey && runKey !== sizeTypeAliasKey(sizeType) && !labelOwnSystem(read)) {
+      const prefixed = `${runKey.toUpperCase()} ${read}`;
+      const inRun = matchLabel(prefixed, rows, sizeType);
+      if (inRun.row && !inRun.viaBracket) return { ...inRun, raw: label, readAs: prefixed };
+      // A plain number in a UK run is a UK number too; it is not looked up in other columns.
+      if (/\d/.test(read)) return { raw: label, row: null, matchedVia: null };
+    }
+    if (read === label) return matchLabel(label, rows, sizeType);
+    return { ...matchLabel(read, rows, sizeType), raw: label, readAs: read };
+  });
+  // The bracketed letter stands in only for a chart that reads none of the product's numbers. Mixed
+  // (`EU 40` by its number, `EU 42 (M)` by its M) would publish one size run in two systems, with
+  // neighbouring sizes collapsing onto one letter, so those labels are left unplaced instead.
+  if (matches.some((match) => match.viaBracket)) {
+    const declaredKey = sizeTypeAliasKey(sizeType);
+    const byNumber = matches.some(
+      (match) => match.row && !match.viaBracket && match.matchedVia !== null &&
+        match.matchedVia !== declaredKey && labelOwnSystem(match.readAs ?? match.raw)?.key === match.matchedVia,
+    );
+    if (byNumber) {
+      matches = matches.map((match) => (match.viaBracket ? { raw: match.raw, row: null, matchedVia: null, readAs: match.readAs } : match));
+    }
+  }
   return {
     raw,
     matches,

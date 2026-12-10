@@ -92,6 +92,44 @@ export type SizeTypeOverrides = Record<string, SizeType>;
 export interface SizeSettings {
   default: SizeType;
   overrides: SizeTypeOverrides;
+  /** The merchant's own size-label rules: a label as the store writes it, and the label to read it
+   *  as (`Size 1` -> `XS`). Absent when there are none, so stores without rules keep the exact
+   *  stored value — and every fingerprint built from it — they had before rules existed. */
+  labelRules?: SizeLabelRules;
+}
+
+/** Store label -> the label it should be read as. Keys are kept as typed; lookup is by normalized
+ *  form (`sizeLabelRuleKey`), so case and spacing in the catalog cannot miss a rule. */
+export type SizeLabelRules = Record<string, string>;
+
+/** At most this many rules per store, each label at most this long: a rule list is a handful of a
+ *  store's odd labels, not a second catalog. */
+export const MAX_SIZE_LABEL_RULES = 300;
+const MAX_SIZE_LABEL_LENGTH = 60;
+
+/** The form a store label and a rule's key are compared in. */
+export function sizeLabelRuleKey(label: string): string {
+  return label.replace(/[‐-―−]/g, "-").replace(/\s+/g, " ").trim().toUpperCase();
+}
+
+function parseSizeLabelRules(value: unknown): SizeLabelRules | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const parsed: SizeLabelRules = {};
+  const seen = new Set<string>();
+  for (const [from, to] of Object.entries(value as Record<string, unknown>)) {
+    if (Object.keys(parsed).length >= MAX_SIZE_LABEL_RULES) break;
+    if (typeof to !== "string") continue;
+    const source = from.trim();
+    const target = to.trim();
+    const key = sizeLabelRuleKey(source);
+    if (!source || !target || seen.has(key)) continue;
+    if (source.length > MAX_SIZE_LABEL_LENGTH || target.length > MAX_SIZE_LABEL_LENGTH) continue;
+    // `,` separates sizes in a stored size run, so a rule containing one could never match a label.
+    if (source.includes(",") || target.includes(",")) continue;
+    seen.add(key);
+    parsed[source] = target;
+  }
+  return Object.keys(parsed).length > 0 ? parsed : undefined;
 }
 
 export const DEFAULT_SIZE_SETTINGS: SizeSettings = { default: DEFAULT_SIZE_TYPE, overrides: {} };
@@ -176,8 +214,10 @@ function parseSizeTypeOverrides(value: unknown): SizeTypeOverrides {
  *  separately before the merge. */
 export function parseSizeSettings(value: unknown): SizeSettings {
   const record = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  const labelRules = parseSizeLabelRules(record.labelRules);
   return {
     default: parseSizeType(record.default),
     overrides: parseSizeTypeOverrides(record.overrides),
+    ...(labelRules ? { labelRules } : {}),
   };
 }
