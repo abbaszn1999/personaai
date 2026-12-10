@@ -237,14 +237,10 @@ export function createMirrorReconciler(connectionId: string, walkStartedAt: numb
   const touched = (db: Db) =>
     (recent ??= (async () => {
       const ids = new Set<string>();
-      for (let offset = 0; ; offset += DOCUMENT_PAGE) {
-        const { data, error } = await db
-          .from(MIRROR)
-          .select("acs_id")
-          .eq("connection_id", connectionId)
-          .gte("written_at", since)
-          .order("acs_id", { ascending: true })
-          .range(offset, offset + DOCUMENT_PAGE - 1);
+      for (let after: string | null = null; ; ) {
+        let query = db.from(MIRROR).select("acs_id").eq("connection_id", connectionId).gte("written_at", since);
+        if (after !== null) query = query.gt("acs_id", after);
+        const { data, error } = await query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
         if (error) {
           report("reconcile touched", error);
           return null;
@@ -252,6 +248,7 @@ export function createMirrorReconciler(connectionId: string, walkStartedAt: numb
         const rows = (data ?? []) as Array<{ acs_id: string }>;
         for (const row of rows) ids.add(row.acs_id);
         if (rows.length < DOCUMENT_PAGE) return ids;
+        after = rows[rows.length - 1].acs_id;
       }
     })());
 
@@ -411,6 +408,7 @@ export async function readMirrorPage(
 const DOCUMENT_PAGE = 1_000;
 
 interface MirrorDocumentRead {
+  acs_id: string;
   availability: string;
   document: AcsProduct | null;
 }
@@ -453,15 +451,17 @@ export async function readMirrorDocumentPages(
     const completeAt = (state as { complete_at: string | null } | null)?.complete_at;
     if (!completeAt || Date.now() - Date.parse(completeAt) > MIRROR_RECONCILE_MAX_AGE_MS) return false;
 
-    for (let offset = 0; ; offset += DOCUMENT_PAGE) {
-      const { data, error } = await db
+    // Keyset paging: each page starts after the last id of the one before, so page 50 costs what
+    // page 1 does. An offset re-reads every earlier document and runs into the statement timeout.
+    for (let after: string | null = null; ; ) {
+      let query = db
         .from(MIRROR)
-        .select("availability, document")
+        .select("acs_id, availability, document")
         .eq("connection_id", connectionId)
         .eq("product_type", "PRIMARY")
-        .eq("availability", "IN_STOCK")
-        .order("acs_id", { ascending: true })
-        .range(offset, offset + DOCUMENT_PAGE - 1);
+        .eq("availability", "IN_STOCK");
+      if (after !== null) query = query.gt("acs_id", after);
+      const { data, error } = await query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
       if (error) {
         report("read documents", error);
         return false;
@@ -474,6 +474,7 @@ export async function readMirrorDocumentPages(
       }
       if (page.length > 0) await onPage(page);
       if (rows.length < DOCUMENT_PAGE) return true;
+      after = rows[rows.length - 1].acs_id;
     }
   } catch (error) {
     console.warn("[acs/mirror readMirrorDocuments]", error instanceof Error ? error.message : error);
@@ -506,15 +507,15 @@ export async function listStaleMirrorIds(connectionId: string, runId: string): P
     if (!(state as { complete_at: string | null } | null)?.complete_at) return null;
 
     const ids: string[] = [];
-    for (let offset = 0; ; offset += DOCUMENT_PAGE) {
-      const { data, error } = await db
+    for (let after: string | null = null; ; ) {
+      let query = db
         .from(MIRROR)
         .select("acs_id")
         .eq("connection_id", connectionId)
         .eq("availability", "IN_STOCK")
-        .or(`publish_id.is.null,publish_id.neq.${runId}`)
-        .order("acs_id", { ascending: true })
-        .range(offset, offset + DOCUMENT_PAGE - 1);
+        .or(`publish_id.is.null,publish_id.neq.${runId}`);
+      if (after !== null) query = query.gt("acs_id", after);
+      const { data, error } = await query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
       if (error) {
         report("stale ids", error);
         return null;
@@ -522,6 +523,7 @@ export async function listStaleMirrorIds(connectionId: string, runId: string): P
       const rows = (data ?? []) as Array<{ acs_id: string }>;
       for (const row of rows) ids.push(row.acs_id);
       if (rows.length < DOCUMENT_PAGE) return ids;
+      after = rows[rows.length - 1].acs_id;
     }
   } catch (error) {
     console.warn("[acs/mirror listStaleMirrorIds]", error instanceof Error ? error.message : error);
@@ -581,13 +583,10 @@ export async function listImagelessMirrorIds(connectionId: string): Promise<stri
     if (!(state as { complete_at: string | null } | null)?.complete_at) return null;
 
     const groups = new Map<string, { ids: string[]; hasImage: boolean }>();
-    for (let offset = 0; ; offset += DOCUMENT_PAGE) {
-      const { data, error } = await db
-        .from(MIRROR)
-        .select("acs_id, primary_id, record")
-        .eq("connection_id", connectionId)
-        .order("acs_id", { ascending: true })
-        .range(offset, offset + DOCUMENT_PAGE - 1);
+    for (let after: string | null = null; ; ) {
+      let query = db.from(MIRROR).select("acs_id, primary_id, record").eq("connection_id", connectionId);
+      if (after !== null) query = query.gt("acs_id", after);
+      const { data, error } = await query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
       if (error) {
         report("imageless", error);
         return null;
@@ -600,6 +599,7 @@ export async function listImagelessMirrorIds(connectionId: string): Promise<stri
         groups.set(row.primary_id, group);
       }
       if (rows.length < DOCUMENT_PAGE) break;
+      after = rows[rows.length - 1].acs_id;
     }
     return [...groups.values()].filter((group) => !group.hasImage).flatMap((group) => group.ids);
   } catch (error) {

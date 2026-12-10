@@ -27,6 +27,10 @@ export interface RebuildResult {
  *  full catalog walks for the same store at once. */
 const inFlight = new Map<string, Promise<RebuildResult | null>>();
 
+/** When each store's last rebuild failed, in this process; cleared by a success. */
+const recentFailures = new Map<string, number>();
+const FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
+
 /** The config of the store's ACS documents: from its mirror when that is trusted, otherwise a walk
  *  of the shared catalog, which also reconciles the mirror for the next rebuild. Read a page at a
  *  time either way: a large store's documents do not fit in memory together. */
@@ -50,6 +54,10 @@ async function buildFromCatalog(connectionId: string, options: BuildPathConfigOp
 export function rebuildPersonaPathConfig(connectionId: string): Promise<RebuildResult | null> {
   const existing = inFlight.get(connectionId);
   if (existing) return existing;
+  // A rebuild that just failed (ACS throttling, a timed-out read) is not retried by every chat
+  // turn in the next minutes: that would only add load to whatever made it fail.
+  const failedAt = recentFailures.get(connectionId);
+  if (failedAt !== undefined && Date.now() - failedAt < FAILURE_COOLDOWN_MS) return Promise.resolve(null);
 
   const run = (async (): Promise<RebuildResult | null> => {
     if (!isAcsConfigured()) return null;
@@ -63,6 +71,7 @@ export function rebuildPersonaPathConfig(connectionId: string): Promise<RebuildR
     const fingerprint = pathConfigFingerprint(renderedText, PERSONA_TAXONOMY_VERSION, config);
     const leafCount = config.nodes.filter((node) => node.level === "leaf").length;
 
+    recentFailures.delete(connectionId);
     const stored = await getPersonaPathConfig(connectionId);
     if (stored && stored.fingerprint === fingerprint) {
       if (stored.staleAt) await markPersonaPathConfigFresh(connectionId);
@@ -75,8 +84,16 @@ export function rebuildPersonaPathConfig(connectionId: string): Promise<RebuildR
     console.log(`[path-config] rebuilt ${connectionId}: ${leafCount} leaves, ${config.inStock} in stock`);
     return { connectionId, changed: true, leafCount, inStock: config.inStock };
   })()
-    .catch((error) => {
+    .catch(async (error) => {
       console.error("[path-config rebuild]", connectionId, error);
+      recentFailures.set(connectionId, Date.now());
+      // The stored config is now known to be out of date: flag it, so the next chat turn or the
+      // hourly reconcile tries again instead of the agent reading the old one indefinitely.
+      try {
+        await markPersonaPathConfigStale(connectionId);
+      } catch (markError) {
+        console.error("[path-config rebuild] could not flag stale", connectionId, markError);
+      }
       return null;
     })
     .finally(() => inFlight.delete(connectionId));

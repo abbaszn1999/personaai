@@ -39,6 +39,28 @@ import { runDeltaPublish } from "@/lib/sync/delta-publish";
  */
 const STALLED_AFTER_MS = 20 * 60 * 1000;
 
+/**
+ * How often a long step with no progress of its own says it is still alive. The publish walk reads
+ * the whole store before it writes any progress (54,000 products took ~27 minutes), which outlasted
+ * `STALLED_AFTER_MS`: the live run was returned to the queue mid-walk and could have been claimed
+ * again, walking and enqueueing the entire catalog a second time.
+ */
+export const RUN_HEARTBEAT_MS = 5 * 60 * 1000;
+
+/** Runs `work`, touching the run every `RUN_HEARTBEAT_MS` so the stall check leaves it alone. The
+ *  touch writes only the timestamp: a status set meanwhile (a cancel, a failure) is never undone. */
+export async function withRunHeartbeat<T>(runId: string, work: () => Promise<T>): Promise<T> {
+  const timer = setInterval(() => {
+    void updateSizingRun(runId, {}).catch((error) => console.warn("[sizing jobs] heartbeat failed", runId, error));
+  }, RUN_HEARTBEAT_MS);
+  timer.unref?.();
+  try {
+    return await work();
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 export interface SizingPassResult {
   runId: string;
   connectionId: string;
@@ -275,7 +297,7 @@ async function advanceRun(run: SizingRunRow): Promise<SizingPassResult> {
           });
           return { ...base, outcome: "advanced" };
         }
-        const result = await startCatalogBackfill(connection);
+        const result = await withRunHeartbeat(run.id, () => startCatalogBackfill(connection));
         if (result.enqueued === 0) {
           await updateCatalogSyncState(connection.id, { status: "ready", progress: 0, total: 0 });
           await updateSizingRun(run.id, {
@@ -288,10 +310,11 @@ async function advanceRun(run: SizingRunRow): Promise<SizingPassResult> {
         } else {
           // The catalog queue owns completion from here. Keeping the run `running` prevents a second
           // publish while `settleFinishedRuns` waits for the queue to empty.
+          // phaseDone is left as the workers wrote it: they start writing before the walk ends, and
+          // resetting it here dropped everything already published from the count.
           await updateSizingRun(run.id, {
             stage: "publish",
             status: "running",
-            phaseDone: 0,
             phaseTotal: result.enqueued,
             error: null,
           });

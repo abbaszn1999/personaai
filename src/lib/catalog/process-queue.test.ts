@@ -253,6 +253,18 @@ describe("drainCatalogQueue — completion boundary", () => {
   });
 });
 
+describe("drainCatalogQueue — progress before the walk knows its total", () => {
+  it("counts products written while the walk is still enqueueing", async () => {
+    getStoreConnectionById.mockResolvedValue({ ...connection, catalogSyncTotal: 0, catalogSyncProgress: 40 });
+    getCatalogQueueDepth.mockResolvedValue(1);
+    queueOnce(Array.from({ length: 10 }, (_, index) => message(index + 1, `p-${index + 1}`)));
+
+    await drainCatalogQueue();
+
+    expect(updateCatalogSyncState).toHaveBeenCalledWith(CONNECTION_ID, { progress: 50, status: "indexing" });
+  });
+});
+
 describe("drainCatalogQueue — disconnect races", () => {
   it("does not import a batch when the connection is removed during preparation", async () => {
     getStoreConnectionById

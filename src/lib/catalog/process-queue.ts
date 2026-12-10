@@ -487,7 +487,7 @@ export function mergeSourceCategories(existing: string[], incoming: string[]): s
  * far better than a stalled backfill would.
  */
 function reportProgress(batchConnection: StoreConnectionRow, indexedDelta: number): Promise<void> {
-  if (batchConnection.catalogSyncTotal <= 0 || indexedDelta === 0) return Promise.resolve();
+  if (indexedDelta === 0) return Promise.resolve();
 
   // The count is a read-modify-write of the stored progress. Parallel lanes finish batches for the
   // same store together, and each adding its delta to the value it read when its batch started
@@ -511,9 +511,13 @@ function reportProgress(batchConnection: StoreConnectionRow, indexedDelta: numbe
 const progressWrites = new Map<string, Promise<void>>();
 
 async function writeProgress(connection: StoreConnectionRow, indexedDelta: number): Promise<void> {
-  if (connection.catalogSyncTotal <= 0) return;
-
-  const progress = Math.min(connection.catalogSyncProgress + indexedDelta, connection.catalogSyncTotal);
+  // The total is only known once the walk has finished enqueueing, but workers start writing long
+  // before that. Those products are counted too (uncapped until the total lands): skipping them left
+  // a 54,000-product publish showing 0 for half an hour and finishing ~4,000 short of what it wrote.
+  const total = connection.catalogSyncTotal;
+  const progress = total > 0
+    ? Math.min(connection.catalogSyncProgress + indexedDelta, total)
+    : connection.catalogSyncProgress + indexedDelta;
   // Reaching the numeric total is not the terminal condition: overlapping claims can double-count,
   // and the queue may still contain work for this or another connection. Only settleFinishedRuns,
   // after observing an empty queue, is allowed to publish `ready`.
@@ -525,7 +529,8 @@ async function writeProgress(connection: StoreConnectionRow, indexedDelta: numbe
   if (sizingRun?.kind === "setup" && sizingRun.stage === "publish") {
     await updateSizingRun(sizingRun.id, {
       phaseDone: progress,
-      phaseTotal: connection.catalogSyncTotal,
+      // Left alone while the walk is still counting, rather than written as 0.
+      ...(total > 0 ? { phaseTotal: total } : {}),
     });
   }
 }

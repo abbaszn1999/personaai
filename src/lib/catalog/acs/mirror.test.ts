@@ -185,17 +185,22 @@ describe("readMirrorDocuments", () => {
     ]);
   });
 
-  it("pages past a thousand rows", async () => {
+  it("pages past a thousand rows, each page after the last id of the one before", async () => {
+    const id = (index: number) => `id-${String(index).padStart(5, "0")}`;
     const page = (offset: number, size: number) =>
-      Array.from({ length: size }, (_, index) => ({ availability: "IN_STOCK", document: { id: `${offset + index}` } }));
+      Array.from({ length: size }, (_, index) => ({
+        acs_id: id(offset + index),
+        availability: "IN_STOCK",
+        document: { id: id(offset + index) },
+      }));
     answer = (call) => {
       if (call.table === "acs_catalog_mirror_state") return trusted();
-      const [, from] = call.ops.find((op) => op[0] === "range") as [string, number, number];
-      return { data: from === 0 ? page(0, 1000) : page(1000, 3) };
+      return { data: call.ops.some((op) => op[0] === "gt") ? page(1000, 3) : page(0, 1000) };
     };
 
     expect(await readMirrorDocuments(STORE)).toHaveLength(1003);
-    expect(opsOf("acs_catalog_mirror", "range")).toEqual([["range", 0, 999], ["range", 1000, 1999]]);
+    expect(opsOf("acs_catalog_mirror", "gt")).toEqual([["gt", "acs_id", id(999)]]);
+    expect(opsOf("acs_catalog_mirror", "range")).toEqual([]);
   });
 
   it("refuses an untrusted or long-unreconciled mirror, and rows written before documents were kept", async () => {
@@ -244,11 +249,11 @@ describe("listStaleMirrorIds", () => {
       Array.from({ length: size }, (_, index) => ({ acs_id: `${offset + index}` }));
     answer = (call) => {
       if (call.table === "acs_catalog_mirror_state") return trusted();
-      const [, from] = call.ops.find((op) => op[0] === "range") as [string, number, number];
-      return { data: from === 0 ? page(0, 1000) : page(1000, 2) };
+      return { data: call.ops.some((op) => op[0] === "gt") ? page(1000, 2) : page(0, 1000) };
     };
 
     expect(await listStaleMirrorIds(STORE, "run-9")).toHaveLength(1002);
+    expect(opsOf("acs_catalog_mirror", "gt")).toEqual([["gt", "acs_id", "999"]]);
   });
 
   it("returns null for a mirror that is not trusted, so the caller walks ACS", async () => {
@@ -326,9 +331,8 @@ describe("page-by-page mirror", () => {
     const document = { id: `${STORE}_1`, type: "PRIMARY", title: "Tee" };
     answer = (call) => {
       if (call.table === "acs_catalog_mirror_state") return { data: { complete_at: new Date().toISOString() } };
-      const range = call.ops.find((op) => op[0] === "range") as [string, number, number];
-      const rows = range[1] === 0 ? 1_000 : 5;
-      return { data: Array.from({ length: rows }, () => ({ availability: "IN_STOCK", document })) };
+      const rows = call.ops.some((op) => op[0] === "gt") ? 5 : 1_000;
+      return { data: Array.from({ length: rows }, (_, index) => ({ acs_id: `${index}`, availability: "IN_STOCK", document })) };
     };
     const pages: number[] = [];
 

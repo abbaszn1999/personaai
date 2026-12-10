@@ -89,6 +89,30 @@ describe("rebuildPersonaPathConfig", () => {
     expect(jean.brands).toEqual([{ name: "Tom Tailor Men", count: 3, spellings: ["Tom Tailor Men", "tom tailor"] }]);
     expect(saved.renderedText).toContain("brands: Tom Tailor Men (3)");
   });
+
+  it("flags the stored config stale when a rebuild fails, so it is retried", async () => {
+    deps.readConnectionCatalog.mockRejectedValue(new Error("ACS API error 429"));
+    expect(await rebuildPersonaPathConfig("throttled")).toBeNull();
+    expect(deps.markPersonaPathConfigStale).toHaveBeenCalledWith("throttled");
+    expect(deps.savePersonaPathConfig).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a failed rebuild on every turn, then retries after the cool-down", async () => {
+    vi.useFakeTimers();
+    try {
+      deps.readConnectionCatalog.mockRejectedValueOnce(new Error("ACS API error 429"));
+      expect(await rebuildPersonaPathConfig("cooling")).toBeNull();
+      expect(await rebuildPersonaPathConfig("cooling")).toBeNull();
+      expect(deps.readConnectionCatalog).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+      deps.readConnectionCatalog.mockResolvedValue([acsProduct("a", "men > top > shirt", 30)]);
+      expect(await rebuildPersonaPathConfig("cooling")).toMatchObject({ inStock: 1 });
+      expect(deps.readConnectionCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("rebuildStalePathConfigs", () => {
