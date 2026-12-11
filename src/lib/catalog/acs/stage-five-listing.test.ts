@@ -227,4 +227,14 @@ describe("ACS Stage 5 listing", () => {
       listAcsStageFiveProducts(CONNECTION_ID, { offset: 0, limit: 25, publishedAt: PUBLISHED_AT }),
     ).rejects.toThrow("repeated catalog page token");
   });
+
+  // A walk cut short must fail: handed over as if whole, a mirror reconcile would delete every
+  // document on the pages it never read.
+  it("throws instead of stopping quietly when the catalog never ends", async () => {
+    let page = 0;
+    listProducts.mockImplementation(async () => ({ products: [], nextPageToken: `page-${++page}` }));
+
+    await expect(readConnectionCatalogPages(CONNECTION_ID, () => undefined)).rejects.toThrow("without ending");
+    expect(listProducts).toHaveBeenCalledTimes(5_000);
+  });
 });

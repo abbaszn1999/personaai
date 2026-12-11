@@ -26,6 +26,10 @@ import type { BrandType } from "@/lib/db/sizing-coverage";
  */
 
 const MIRROR = "acs_catalog_mirror";
+/** Postgres `query_canceled`: what a statement timeout reports. */
+const STATEMENT_TIMEOUT = "57014";
+const PRUNE_ATTEMPTS = 4;
+const PRUNE_RETRY_MS = 20_000;
 const STATE = "acs_catalog_mirror_state";
 const WRITE_CHUNK = 500;
 /** How long a missing table disables the mirror before it is tried again. */
@@ -283,14 +287,19 @@ export function createMirrorReconciler(connectionId: string, walkStartedAt: numb
       const db = await database();
       if (!db) return fail();
       try {
-        const { error: pruneError } = await db
-          .from(MIRROR)
-          .delete()
-          .eq("connection_id", connectionId)
-          .lt("written_at", since);
-        if (pruneError) {
+        // Right after a walk rewrote a large store, the index still holds an entry for every old
+        // row version and the delete visits each one, past the statement timeout, even with nothing
+        // left to delete. That first pass marks them dead, so a retry moments later is quick.
+        for (let attempt = 1; ; attempt++) {
+          const { error: pruneError } = await db
+            .from(MIRROR)
+            .delete()
+            .eq("connection_id", connectionId)
+            .lt("written_at", since);
+          if (!pruneError) break;
           report("reconcile prune", pruneError);
-          return fail();
+          if (pruneError.code !== STATEMENT_TIMEOUT || attempt >= PRUNE_ATTEMPTS) return fail();
+          await new Promise((resolve) => setTimeout(resolve, PRUNE_RETRY_MS));
         }
 
         const writtenAt = new Date().toISOString();

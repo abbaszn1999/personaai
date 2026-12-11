@@ -13,7 +13,9 @@ import {
   type StageFiveRecord,
 } from "./stage-five-record";
 
-const MAX_CATALOG_PAGES = 1_000;
+/** A runaway guard (5 million documents across every tenant), not a size limit: reaching it throws,
+ *  since a walk cut short would look like a catalog that lost its last pages. */
+const MAX_CATALOG_PAGES = 5_000;
 
 /**
  * How long the published mirror is shown without re-reading ACS. The shared catalog has to be paged
@@ -81,12 +83,15 @@ async function forEachConnectionPage(
   const seenTokens = new Set<string>();
   let pageToken: string | undefined;
 
-  for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
+  for (let page = 0; ; page++) {
+    // Stopping quietly here would hand the caller a partial catalog as if it were whole, and a
+    // mirror reconcile would then delete every document on the pages never read.
+    if (page >= MAX_CATALOG_PAGES) throw new Error(`ACS catalog walk passed ${MAX_CATALOG_PAGES} pages without ending.`);
     const response = await listProducts(pageToken, readMask ? { readMask } : undefined);
     const mine = (response.products ?? []).filter((product) => belongsToConnection(product, connectionId));
     if (mine.length > 0) await onPage(mine);
 
-    if (!response.nextPageToken) break;
+    if (!response.nextPageToken) return;
     if (seenTokens.has(response.nextPageToken)) {
       throw new Error("ACS returned a repeated catalog page token.");
     }

@@ -317,6 +317,40 @@ describe("page-by-page mirror", () => {
     expect(opsOf("acs_catalog_mirror_state", "upsert")).toHaveLength(1);
   });
 
+  it("retries a prune that hit the statement timeout, then trusts the mirror", async () => {
+    vi.useFakeTimers();
+    try {
+      let prunes = 0;
+      answer = (call) => {
+        if (call.ops.some((op) => op[0] === "delete") && ++prunes === 1) {
+          return { error: { code: "57014", message: "canceling statement due to statement timeout" } };
+        }
+        return { data: [], error: null };
+      };
+      const reconciler = mirror.createMirrorReconciler(STORE, Date.now());
+      expect(await reconciler.add([product("1")])).toBe(true);
+
+      const finished = reconciler.finish();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await finished).toBe(true);
+      expect(prunes).toBe(2);
+      expect(opsOf("acs_catalog_mirror_state", "upsert")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry a prune that failed for another reason", async () => {
+    answer = (call) =>
+      call.ops.some((op) => op[0] === "delete") ? { error: { code: "42501", message: "denied" } } : { data: [], error: null };
+    const reconciler = mirror.createMirrorReconciler(STORE, Date.now());
+    expect(await reconciler.add([product("1")])).toBe(true);
+
+    expect(await reconciler.finish()).toBe(false);
+    expect(opsOf("acs_catalog_mirror", "delete")).toHaveLength(1);
+    expect(opsOf("acs_catalog_mirror_state", "upsert")).toHaveLength(0);
+  });
+
   it("never trusts the mirror after a failed page", async () => {
     answer = (call) =>
       call.ops.some((op) => op[0] === "upsert") ? { error: { message: "boom" } } : { data: [], error: null };
