@@ -78,7 +78,52 @@ describe("retireStaleAcsProducts", () => {
     expect(listSpy).not.toHaveBeenCalled();
   });
 
+  function fakeReconciler(addResult = true) {
+    const added: AcsProduct[][] = [];
+    const finish = vi.fn(async () => true);
+    vi.spyOn(mirror, "createMirrorReconciler").mockReturnValue({
+      add: async (products) => {
+        added.push([...products]);
+        return addResult;
+      },
+      finish,
+    });
+    return { added, finish };
+  }
+
+  it("rebuilds and trusts the store's mirror from the same walk, retired documents out of stock", async () => {
+    vi.spyOn(mirror, "listStaleMirrorIds").mockResolvedValue(null);
+    vi.spyOn(client, "listProducts").mockResolvedValue({
+      products: [
+        product({ id: `${CONNECTION_ID}_old`, availability: "IN_STOCK", attributes: { persona_publish_id: { text: ["run-1"] } } }),
+        product({ id: `${CONNECTION_ID}_new`, availability: "IN_STOCK", attributes: { persona_publish_id: { text: ["run-2"] } } }),
+        product({ id: "other_old", availability: "IN_STOCK", attributes: { persona_publish_id: { text: ["run-1"] } } }),
+      ],
+    });
+    vi.spyOn(client, "markOutOfStock").mockResolvedValue(undefined);
+    const { added, finish } = fakeReconciler();
+
+    await retireStaleAcsProducts(CONNECTION_ID, "run-2");
+
+    expect(added.flat().map((p) => [p.id, p.availability])).toEqual([
+      [`${CONNECTION_ID}_old`, "OUT_OF_STOCK"],
+      [`${CONNECTION_ID}_new`, "IN_STOCK"],
+    ]);
+    expect(finish).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not trust the mirror when writing a page of it failed", async () => {
+    vi.spyOn(mirror, "listStaleMirrorIds").mockResolvedValue(null);
+    vi.spyOn(client, "listProducts").mockResolvedValue({ products: [product({ id: `${CONNECTION_ID}_new`, availability: "IN_STOCK" })] });
+    const { finish } = fakeReconciler(false);
+
+    await retireStaleAcsProducts(CONNECTION_ID, "run-2");
+
+    expect(finish).not.toHaveBeenCalled();
+  });
+
   it("falls back to walking ACS when the mirror is not trusted", async () => {
+    fakeReconciler();
     vi.spyOn(mirror, "listStaleMirrorIds").mockResolvedValue(null);
     vi.spyOn(client, "listProducts").mockResolvedValue({
       products: [

@@ -245,4 +245,6 @@ export async function listAcsStageFiveProducts(
  *  still answers instantly from it, and refreshes. */
 export function clearAcsStageFiveCache(connectionId: string): void {
   listings.invalidate(connectionId);
+  // The mirror's remembered per-type counts describe the same catalog.
+  void import("./mirror").then((mirror) => mirror.forgetMirrorCounts(connectionId));
 }

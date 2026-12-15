@@ -381,12 +381,64 @@ describe("page-by-page mirror", () => {
   it("answers an unreconciled store from the rows its publish wrote when asked to", async () => {
     answer = (call) => {
       if (call.table === "acs_catalog_mirror_state") return { data: null };
-      if (call.table === "rpc:acs_catalog_mirror_counts") return { data: [] };
-      return { data: [{ record: { id: `${STORE}_1`, type: "PRIMARY" }, availability: "IN_STOCK" }], count: 1 };
+      if (call.table === "rpc:acs_catalog_mirror_counts") return { data: [{ product_type: "PRIMARY", availability: "IN_STOCK", total: 1 }] };
+      return { data: [{ record: { id: `${STORE}_1`, type: "PRIMARY" }, availability: "IN_STOCK" }] };
     };
 
     expect(await readMirrorPage(STORE, { offset: 0, limit: 25 })).toBeNull();
     const page = await readMirrorPage(STORE, { offset: 0, limit: 25 }, { allowUntrusted: true });
     expect(page).toMatchObject({ total: 1, completeAt: null });
+  });
+});
+
+// A large store has 534,000 rows: counting them on every Step 5 page cost seconds.
+describe("Step 5 page totals", () => {
+  const trusted = { data: { complete_at: new Date().toISOString() } };
+  const countRows = [
+    { product_type: "PRIMARY", availability: "IN_STOCK", total: 50 },
+    { product_type: "PRIMARY", availability: "OUT_OF_STOCK", total: 4 },
+    { product_type: "VARIANT", availability: "IN_STOCK", total: 400 },
+  ];
+
+  it("takes a type and availability page's total from the per-type counts, without counting rows", async () => {
+    answer = (call) => {
+      if (call.table === "acs_catalog_mirror_state") return trusted;
+      if (call.table === "rpc:acs_catalog_mirror_counts") return { data: countRows };
+      return { data: [] };
+    };
+
+    expect((await readMirrorPage(STORE, { offset: 0, limit: 25 }))?.total).toBe(454);
+    expect((await readMirrorPage(STORE, { offset: 0, limit: 25, type: "PRIMARY" }))?.total).toBe(54);
+    expect((await readMirrorPage(STORE, { offset: 0, limit: 25, type: "PRIMARY", availability: "IN_STOCK" }))?.total).toBe(50);
+    expect(opsOf("acs_catalog_mirror", "select").every(([, , options]) => options === undefined)).toBe(true);
+  });
+
+  it("estimates the total of a search instead of counting every match", async () => {
+    answer = (call) => {
+      if (call.table === "acs_catalog_mirror_state") return trusted;
+      if (call.table === "rpc:acs_catalog_mirror_counts") return { data: countRows };
+      return { data: [], count: 1200 };
+    };
+
+    const page = await readMirrorPage(STORE, { offset: 0, limit: 25, query: "dress" });
+
+    expect(page?.total).toBe(1200);
+    expect(opsOf("acs_catalog_mirror", "select")).toEqual([["select", "record, availability", { count: "estimated" }]]);
+  });
+
+  it("reads the per-type counts once a minute per store, and never keeps a failed read", async () => {
+    let fail = true;
+    answer = (call) => {
+      if (call.table === "acs_catalog_mirror_state") return trusted;
+      if (call.table === "rpc:acs_catalog_mirror_counts") return fail ? { error: { message: "timeout" } } : { data: countRows };
+      return { data: [] };
+    };
+
+    await readMirrorPage(STORE, { offset: 0, limit: 25 });
+    fail = false;
+    await readMirrorPage(STORE, { offset: 0, limit: 25 });
+    await readMirrorPage(STORE, { offset: 25, limit: 25 });
+
+    expect(calls.filter((call) => call.table === "rpc:acs_catalog_mirror_counts")).toHaveLength(2);
   });
 });

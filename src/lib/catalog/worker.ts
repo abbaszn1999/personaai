@@ -45,6 +45,7 @@ export function isCatalogWorkerEnabled(): boolean {
 
 let running = false;
 let setupResetPass: Promise<unknown> | null = null;
+let sizingPass: Promise<unknown> | null = null;
 let reconcilePass: Promise<unknown> | null = null;
 let nextReconcileCheck = 0;
 
@@ -85,11 +86,15 @@ export async function runCatalogTick(): Promise<number> {
     console.log(`[catalog worker] enqueued ${enqueued} product(s) for ${connectionId}`);
   }
 
-  // Size-intelligence runs and full-catalog column discovery ride the same loop rather than
-  // getting their own. All three are "background work for a merchant's catalog", all have to
-  // survive a request ending, and one driver means one place where scheduling can be wrong. Both
-  // passes are cheap no-ops when nothing is running.
-  await runSizingJobPass();
+  // Size-intelligence runs ride beside the loop rather than in it: one large store's catalog scan
+  // takes about half an hour, and while it was awaited here this instance stopped draining every
+  // other store's publish queue. One pass at a time per instance; claims keep instances apart.
+  sizingPass ??= runSizingJobPass()
+    .catch((err) => console.error("[catalog worker] sizing pass failed", err))
+    .finally(() => {
+      sizingPass = null;
+    });
+  // Full-catalog column discovery is a cheap no-op when nothing is running.
   await runCmsColumnDiscoveryPass();
 
   // A "Start from scratch" cleanup pass deletes for minutes at a time, so it runs beside the loop

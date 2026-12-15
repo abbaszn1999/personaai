@@ -1,7 +1,7 @@
 import type { CatalogCandidate, CatalogFacets, CategoryPath } from "@/lib/retrieval/types";
 import { deleteProduct, getProduct, listProducts, markOutOfStock, searchProducts, searchProductsRaw } from "./client";
 import { isAcsConfigured } from "./config";
-import { listStaleMirrorIds } from "./mirror";
+import { createMirrorReconciler, listStaleMirrorIds } from "./mirror";
 import {
   assertConnectionId,
   buildAcsProductId,
@@ -319,16 +319,23 @@ export async function retireStaleAcsProducts(connectionId: string, runId: string
       return mirrored.length;
     }
 
+    // This walk reads every document the store has in ACS anyway, so it also rebuilds the store's
+    // mirror from what it sees and trusts it again at the end. Without that, one failed mirror write
+    // left every later summary rebuild and Step 5 view walking the whole shared catalog.
+    const reconciler = createMirrorReconciler(connectionId, Date.now());
+    let reconciled = true;
     let retired = 0;
     const seenTokens = new Set<string>();
     let pageToken: string | undefined;
     do {
       const response = await listProducts(pageToken);
-      const staleIds = (response.products ?? [])
+      const owned = (response.products ?? []).filter((product) => {
+        const merchantIds = product.attributes?.merchant_id?.text ?? [];
+        return product.id.startsWith(`${connectionId}_`) || merchantIds.includes(connectionId);
+      });
+      const staleIds = owned
         .filter((product) => {
-          const merchantIds = product.attributes?.merchant_id?.text ?? [];
-          const owned = product.id.startsWith(`${connectionId}_`) || merchantIds.includes(connectionId);
-          if (!owned || product.availability !== "IN_STOCK") return false;
+          if (product.availability !== "IN_STOCK") return false;
           return (product.attributes?.persona_publish_id?.text ?? [])[0] !== runId;
         })
         .map((product) => product.id);
@@ -338,6 +345,15 @@ export async function retireStaleAcsProducts(connectionId: string, runId: string
       }
       retired += staleIds.length;
 
+      if (reconciled && owned.length > 0) {
+        const stale = new Set(staleIds);
+        // The mirror records each retired document as it now stands in ACS: out of stock.
+        const asNow = owned.map((product) =>
+          stale.has(product.id) ? { ...product, availability: "OUT_OF_STOCK" as const } : product,
+        );
+        reconciled = await reconciler.add(asNow);
+      }
+
       pageToken = response.nextPageToken;
       if (pageToken && seenTokens.has(pageToken)) {
         throw new Error("ACS ListProducts returned a repeated page token");
@@ -345,6 +361,9 @@ export async function retireStaleAcsProducts(connectionId: string, runId: string
       if (pageToken) seenTokens.add(pageToken);
     } while (pageToken);
 
+    if (reconciled && (await reconciler.finish())) {
+      console.log(`[acs/catalog-reads] mirror of ${connectionId} reconciled and trusted after publish ${runId}`);
+    }
     return retired;
   } catch (error) {
     console.error("[acs/catalog-reads retireStaleAcsProducts]", connectionId, runId, error);

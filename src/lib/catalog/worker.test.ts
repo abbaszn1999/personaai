@@ -108,6 +108,25 @@ describe("runCatalogTick", () => {
     expect(runSizingJobPass).toHaveBeenCalledTimes(1);
   });
 
+  // A large store's scan takes about half an hour; awaited inside the tick, it stopped this instance
+  // draining every other store's publish queue for that long.
+  it("keeps draining while a long sizing pass runs, and starts no second pass meanwhile", async () => {
+    let finish: () => void = () => undefined;
+    runSizingJobPass.mockImplementationOnce(() => new Promise<never[]>((resolve) => (finish = () => resolve([]))));
+    getCatalogQueueDepth.mockResolvedValue(5);
+    drainCatalogQueue.mockResolvedValue(drainResult({ claimed: 5, indexed: 5 }));
+
+    await runCatalogTick();
+    await runCatalogTick();
+    expect(drainCatalogQueue).toHaveBeenCalledTimes(2);
+    expect(runSizingJobPass).toHaveBeenCalledTimes(1);
+
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await runCatalogTick();
+    expect(runSizingJobPass).toHaveBeenCalledTimes(2);
+  });
+
   // Same reasoning as the sizing pass above: a full-catalog column walk shares this loop rather
   // than getting its own, so it must advance on every tick regardless of catalog queue depth.
   it("advances full-catalog column discovery walks every tick", async () => {

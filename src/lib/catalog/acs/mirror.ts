@@ -8,6 +8,7 @@ import {
   type StageFiveRecord,
 } from "./stage-five-record";
 import type { BrandType } from "@/lib/db/sizing-coverage";
+import { createShortLivedCache } from "@/lib/cache/short-lived";
 
 /**
  * The per-store copy of what this app wrote to ACS (`acs_catalog_mirror`).
@@ -364,10 +365,13 @@ export async function readMirrorPage(
     const stateCompleteAt = (state as { complete_at: string | null } | null)?.complete_at ?? null;
     if (!stateCompleteAt && !read.allowUntrusted) return null;
     const completeAt = stateCompleteAt ? Date.parse(stateCompleteAt) : null;
+    const exactCount = Boolean(options.query?.trim()) || Boolean(options.brandType);
 
     let page = db
       .from(MIRROR)
-      .select("record, availability", { count: "exact" })
+      // A search can match a large share of the store ("dress": 128,000 rows); counting them exactly
+      // took 6.6 s. The estimate is exact for small results and the planner's figure for large ones.
+      .select("record, availability", exactCount ? { count: "estimated" } : undefined)
       .eq("connection_id", connectionId);
     if (options.type) page = page.eq("product_type", options.type);
     if (options.availability) page = page.eq("availability", options.availability);
@@ -383,18 +387,29 @@ export async function readMirrorPage(
     const query = options.query?.trim().toLowerCase();
     if (query) page = page.ilike("haystack", `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`);
 
-    const [{ data, count, error }, totals] = await Promise.all([
+    const [{ data, count, error }, raw] = await Promise.all([
       page
         .order("primary_id", { ascending: true })
         .order("product_type", { ascending: true })
         .order("acs_id", { ascending: true })
         .range(options.offset, options.offset + options.limit - 1),
-      counts(db, connectionId),
+      countRows(db, connectionId),
     ]);
     if (error) {
       report("read page", error);
       return null;
     }
+    const totals = summarize(raw ?? []);
+    // A page filtered only by type and availability takes its total from the per-type counts it
+    // reads anyway; counting every matching row again (half a million for a large store) cost
+    // about 1.5 s per page. Search and brand filters still need the exact count.
+    const total = exactCount
+      ? (count ?? 0)
+      : raw
+        ? raw
+            .filter((r) => (!options.type || r.product_type === options.type) && (!options.availability || r.availability === options.availability))
+            .reduce((sum, r) => sum + (Number(r.total) || 0), 0)
+        : await exactTotal(db, connectionId, options);
 
     // Availability is read from its column: an out-of-stock patch updates only that.
     const rows = ((data ?? []) as MirrorRowRead[]).map((row) =>
@@ -407,7 +422,7 @@ export async function readMirrorPage(
         options.brandTypes,
       ),
     );
-    return { rows, total: count ?? rows.length, counts: totals, completeAt };
+    return { rows, total, counts: totals, completeAt };
   } catch (error) {
     console.warn("[acs/mirror readMirrorPage]", error instanceof Error ? error.message : error);
     return null;
@@ -617,14 +632,57 @@ export async function listImagelessMirrorIds(connectionId: string): Promise<stri
   }
 }
 
-async function counts(db: Db, connectionId: string): Promise<AcsStageFiveListing["counts"]> {
-  const totals = { primary: 0, variant: 0, inStock: 0, outOfStock: 0, otherAvailability: 0 };
-  const { data, error } = await db.rpc("acs_catalog_mirror_counts", { p_connection_id: connectionId });
-  if (error) {
-    report("counts", error);
-    return totals;
+interface CountRow {
+  product_type: string;
+  availability: string;
+  total: number | string;
+}
+
+/**
+ * Per-type counts change only when a publish, patch or delete writes the mirror, but Step 5 reads
+ * them on every page: counting a large store's 534,000 index entries took up to 3 s from disk each
+ * time. A minute of staleness in the summary chips is the trade.
+ */
+const COUNTS_TTL_MS = 60_000;
+const countCache = createShortLivedCache<CountRow[]>({ ttlMs: COUNTS_TTL_MS, maxEntries: 1_000 });
+
+/** Drops a store's remembered counts, so the next page reads them fresh. */
+export function forgetMirrorCounts(connectionId: string): void {
+  countCache.forget(connectionId);
+}
+
+/** The store's rows per type and availability, or null when the count could not be read. */
+async function countRows(db: Db, connectionId: string): Promise<CountRow[] | null> {
+  try {
+    // Thrown, not returned, on failure: the cache never remembers a failed read.
+    return await countCache.get(connectionId, async () => {
+      const { data, error } = await db.rpc("acs_catalog_mirror_counts", { p_connection_id: connectionId });
+      if (error) throw error;
+      return (data ?? []) as CountRow[];
+    });
+  } catch (error) {
+    report("counts", error as { code?: string; message?: string });
+    return null;
   }
-  for (const row of (data ?? []) as Array<{ product_type: string; availability: string; total: number | string }>) {
+}
+
+/** The exact number of rows a type/availability filter matches, for when the per-type counts failed. */
+async function exactTotal(db: Db, connectionId: string, options: StageFiveFilters): Promise<number> {
+  let query = db.from(MIRROR).select("acs_id", { count: "exact", head: true }).eq("connection_id", connectionId);
+  if (options.type) query = query.eq("product_type", options.type);
+  if (options.availability) query = query.eq("availability", options.availability);
+  const { count, error } = await query;
+  if (error) report("exact total", error);
+  return count ?? 0;
+}
+
+async function counts(db: Db, connectionId: string): Promise<AcsStageFiveListing["counts"]> {
+  return summarize((await countRows(db, connectionId)) ?? []);
+}
+
+function summarize(rows: readonly CountRow[]): AcsStageFiveListing["counts"] {
+  const totals = { primary: 0, variant: 0, inStock: 0, outOfStock: 0, otherAvailability: 0 };
+  for (const row of rows) {
     const n = Number(row.total) || 0;
     if (row.product_type === "VARIANT") totals.variant += n;
     else totals.primary += n;

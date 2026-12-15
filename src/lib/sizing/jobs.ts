@@ -68,12 +68,19 @@ export interface SizingPassResult {
   outcome: "advanced" | "failed" | "skipped";
 }
 
+/** Runs this instance advances at once. Each run reads only its own merchant's store API, so lanes
+ *  never stack two scans on one store; the cap is memory and database load. */
+function sizingLanes(): number {
+  const configured = Number(process.env.SIZING_JOB_LANES);
+  return Number.isInteger(configured) && configured > 0 ? configured : 2;
+}
+
 /**
- * Advances every run waiting on a job.
+ * Advances every run waiting on a job, a few merchants at a time.
  *
- * Sequential rather than parallel: each scan pages one merchant's store API, and running several at
- * once turns a background job into a plausible source of rate limits on stores that are also serving
- * live shoppers.
+ * One after another, a single large store's scan (about 30 minutes for 54,000 products) held every
+ * other merchant's next setup step behind it. Each lane takes the next waiting run; a run is only
+ * ever one merchant's, so no store's API sees more than one scan.
  */
 export async function runSizingJobPass(): Promise<SizingPassResult[]> {
   const { pending: queued, stalled } = await listActionableSizingRuns(
@@ -102,19 +109,23 @@ export async function runSizingJobPass(): Promise<SizingPassResult[]> {
   }
 
   const results: SizingPassResult[] = [];
+  let next = 0;
 
-  for (const pending of queued) {
-    // The claim is what makes two concurrent workers safe: both attempt the same guarded
-    // transition, exactly one gets a row back, and the loser skips rather than walking the same
-    // catalog twice.
-    const run = await claimSizingRun(pending.id);
-    if (!run) {
-      results.push({ runId: pending.id, connectionId: pending.connectionId, stage: pending.stage, outcome: "skipped" });
-      continue;
+  const lane = async () => {
+    while (next < queued.length) {
+      const pending = queued[next++];
+      // The claim is what makes two concurrent workers safe: both attempt the same guarded
+      // transition, exactly one gets a row back, and the loser skips rather than walking the same
+      // catalog twice.
+      const run = await claimSizingRun(pending.id);
+      if (!run) {
+        results.push({ runId: pending.id, connectionId: pending.connectionId, stage: pending.stage, outcome: "skipped" });
+        continue;
+      }
+      results.push(await advanceRun(run));
     }
-
-    results.push(await advanceRun(run));
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(sizingLanes(), queued.length) }, lane));
 
   return results;
 }
