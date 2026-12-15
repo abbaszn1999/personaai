@@ -61,8 +61,8 @@ In Workflows mode `ACS_IMPORTS_PER_MINUTE` is only the fallback for when the dat
 
 Order matters: the database first, then the workflow, then the web service.
 
-1. Apply `supabase/migrations/20261216000000_background_jobs.sql`.
-2. Create the workflow from this repository. Build:
+1. Apply `supabase/migrations/20261216000000_background_jobs.sql` and `20261216000100_stale_mirror_ids.sql`.
+2. Create the workflow from this repository, with its variables: Render's tools cannot add them later, only the dashboard can. Build:
    `corepack enable; NODE_ENV=development pnpm install --frozen-lockfile; pnpm run build:workflows`.
    Start: `node --enable-source-maps dist/workflows/index.mjs`. Region: the web service's.
 3. Check that its release lists the 8 tasks above.

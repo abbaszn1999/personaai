@@ -659,6 +659,8 @@ export async function readMirrorDocumentPages(
   }
 }
 
+const STALE_PAGE = 20_000;
+
 /**
  * The in-stock documents of one store that the publish `runId` did not write — what retiring the
  * previous catalog takes out of stock. A document with no publish stamp counts as stale, exactly as
@@ -684,23 +686,23 @@ export async function listStaleMirrorIds(connectionId: string, runId: string): P
     if (!(state as { complete_at: string | null } | null)?.complete_at) return null;
 
     const ids: string[] = [];
-    for (let after: string | null = null; ; ) {
-      let query = db
-        .from(MIRROR)
-        .select("acs_id")
-        .eq("connection_id", connectionId)
-        .eq("availability", "IN_STOCK")
-        .or(`publish_id.is.null,publish_id.neq.${runId}`);
-      if (after !== null) query = query.gt("acs_id", after);
-      const { data, error } = await query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
+    for (let after = ""; ; ) {
+      const { data, error } = await withRetry(() =>
+        db.rpc("list_stale_mirror_ids", {
+          p_connection_id: connectionId,
+          p_publish_id: runId,
+          p_after: after,
+          p_limit: STALE_PAGE,
+        }),
+      );
       if (error) {
         report("stale ids", error);
         return null;
       }
-      const rows = (data ?? []) as Array<{ acs_id: string }>;
-      for (const row of rows) ids.push(row.acs_id);
-      if (rows.length < DOCUMENT_PAGE) return ids;
-      after = rows[rows.length - 1].acs_id;
+      const page = (data ?? []) as string[];
+      for (const id of page) ids.push(id);
+      if (page.length < STALE_PAGE) return ids;
+      after = page[page.length - 1];
     }
   } catch (error) {
     console.warn("[acs/mirror listStaleMirrorIds]", error instanceof Error ? error.message : error);

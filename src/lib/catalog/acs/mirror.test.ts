@@ -308,35 +308,46 @@ describe("publish stamp", () => {
 describe("listStaleMirrorIds", () => {
   const trusted = () => ({ data: { complete_at: new Date().toISOString() } });
 
-  it("lists the store's in-stock documents the publish did not write, unstamped ones included", async () => {
+  const asked = () => opsOf("rpc:list_stale_mirror_ids", "rpc").map(([, args]) => args as Record<string, unknown>);
+
+  it("lists the store's in-stock documents the publish did not write", async () => {
     answer = (call) =>
-      call.table === "acs_catalog_mirror_state" ? trusted() : { data: [{ acs_id: `${STORE}_1` }, { acs_id: `${STORE}_2` }] };
+      call.table === "acs_catalog_mirror_state" ? trusted() : { data: [`${STORE}_1`, `${STORE}_2`] };
 
     expect(await listStaleMirrorIds(STORE, "run-9")).toEqual([`${STORE}_1`, `${STORE}_2`]);
-    expect(opsOf("acs_catalog_mirror", "eq")).toEqual([
-      ["eq", "connection_id", STORE],
-      ["eq", "availability", "IN_STOCK"],
-    ]);
-    expect(opsOf("acs_catalog_mirror", "or")).toEqual([["or", "publish_id.is.null,publish_id.neq.run-9"]]);
+    expect(asked()).toEqual([expect.objectContaining({ p_connection_id: STORE, p_publish_id: "run-9", p_after: "" })]);
   });
 
   it("collects every page before returning, since marking them out of stock rewrites the rows", async () => {
-    const page = (offset: number, size: number) =>
-      Array.from({ length: size }, (_, index) => ({ acs_id: `${offset + index}` }));
+    const page = (offset: number, size: number) => Array.from({ length: size }, (_, index) => `${offset + index}`);
     answer = (call) => {
       if (call.table === "acs_catalog_mirror_state") return trusted();
-      return { data: call.ops.some((op) => op[0] === "gt") ? page(1000, 2) : page(0, 1000) };
+      return { data: (call.ops[0][1] as { p_after: string }).p_after === "" ? page(0, 20_000) : page(20_000, 2) };
     };
 
-    expect(await listStaleMirrorIds(STORE, "run-9")).toHaveLength(1002);
-    expect(opsOf("acs_catalog_mirror", "gt")).toEqual([["gt", "acs_id", "999"]]);
+    expect(await listStaleMirrorIds(STORE, "run-9")).toHaveLength(20_002);
+    expect(asked().map((args) => args.p_after)).toEqual(["", "19999"]);
+  });
+
+  // Giving up sends the caller through Google's whole shared catalog, so one slow moment is waited out.
+  it("tries again when the database times out", async () => {
+    vi.useFakeTimers();
+    let failures = 1;
+    answer = (call) => {
+      if (call.table === "acs_catalog_mirror_state") return trusted();
+      return failures-- > 0 ? { data: null, error: { code: "57014", message: "statement timeout" } } : { data: ["a"] };
+    };
+    const ids = listStaleMirrorIds(STORE, "run-9");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await ids).toEqual(["a"]);
+    vi.useRealTimers();
   });
 
   it("returns null for a mirror that is not trusted, so the caller walks ACS", async () => {
     answer = (call) => (call.table === "acs_catalog_mirror_state" ? { data: { complete_at: null } } : { data: [] });
 
     expect(await listStaleMirrorIds(STORE, "run-9")).toBeNull();
-    expect(opsOf("acs_catalog_mirror", "or")).toEqual([]);
+    expect(asked()).toEqual([]);
   });
 });
 
