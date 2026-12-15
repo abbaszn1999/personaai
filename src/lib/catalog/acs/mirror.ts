@@ -21,9 +21,9 @@ import { createShortLivedCache } from "@/lib/cache/short-lived";
  * walk reconciles it with ACS and sets that, and any failed mirror write clears it, so readers fall
  * back to walking ACS rather than serving a copy that may have missed something.
  *
- * Every function here swallows its own errors. The mirror only ever saves time; a missing table
- * (migration not applied yet) or a database hiccup must leave ACS writes and Stage 5 exactly where
- * they were without it.
+ * Writes here swallow their own errors, so a missing table (migration not applied yet) or a database
+ * hiccup never fails the ACS write it follows. The Stage 5 and path config reads tell the two apart:
+ * a missing table means "walk ACS", a database that could not answer throws `MirrorReadError`.
  */
 
 const MIRROR = "acs_catalog_mirror";
@@ -35,8 +35,17 @@ const STATE = "acs_catalog_mirror_state";
 const WRITE_CHUNK = 500;
 /** How long a missing table disables the mirror before it is tried again. */
 const DISABLE_MS = 10 * 60_000;
-/** How old a reconciliation may get before a read starts another one behind it. */
-export const MIRROR_RECONCILE_MAX_AGE_MS = 6 * 60 * 60_000;
+/** How old a reconciliation may get before the worker walks ACS for the store again. Every write to
+ *  ACS is mirrored as it happens and a failed one clears the trust at once, so this only catches
+ *  what neither noticed; a large store's reconciliation rewrites half a million rows. */
+export const MIRROR_REPAIR_AGE_MS = 7 * 24 * 60 * 60_000;
+/** Past this the worker has evidently not been repairing, and the path config stops relying on it. */
+const MIRROR_TRUST_MAX_AGE_MS = 2 * MIRROR_REPAIR_AGE_MS;
+/** How long an untrusted mirror is left alone first: the publish whose write failed may still be
+ *  running, or be walking ACS itself, and a struggling database gets to recover. */
+const MIRROR_REPAIR_QUIET_MS = 10 * 60_000;
+/** Pauses before trying a read or a trust change again. */
+const RETRY_DELAYS_MS = [1_000, 4_000];
 
 let disabledUntil = 0;
 
@@ -65,6 +74,30 @@ function missingTable(error: { code?: string; message?: string } | null | undefi
     disabledUntil = Date.now() + DISABLE_MS;
   }
   return missing;
+}
+
+/**
+ * The mirror exists but could not be read just now (a statement timeout, a lost connection). Not the
+ * same as "not trusted": walking ACS instead would rewrite the whole store's mirror into the very
+ * database that is struggling, so readers let this fail and the caller tries again later.
+ */
+export class MirrorReadError extends Error {
+  constructor(where: string, cause: unknown) {
+    const message = (cause as { message?: string } | null)?.message ?? String(cause);
+    super(`Could not ${where} from the catalog mirror: ${message}`);
+    this.name = "MirrorReadError";
+  }
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Runs a query until it succeeds, at most once more per delay. A missing table is not retried. */
+async function withRetry<T extends { error: { code?: string; message?: string } | null }>(query: () => PromiseLike<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const result = await query();
+    if (!result.error || attempt >= RETRY_DELAYS_MS.length || missingTable(result.error)) return result;
+    await pause(RETRY_DELAYS_MS[attempt]);
+  }
 }
 
 function report(where: string, error: { code?: string; message?: string } | null | undefined): void {
@@ -102,7 +135,8 @@ export function toMirrorRow(product: AcsProduct, connectionId: string, writtenAt
   };
 }
 
-/** Clears trust in a store's mirror, so the next read walks ACS and reconciles it. */
+/** Clears trust in a store's mirror, so the worker reconciles it with ACS. Retried, because the write
+ *  that failed and this one share a database: losing both would leave a wrong mirror trusted. */
 async function markIncomplete(db: Db, connectionIds: Iterable<string>): Promise<void> {
   const rows = [...new Set(connectionIds)].map((connectionId) => ({
     connection_id: connectionId,
@@ -110,8 +144,53 @@ async function markIncomplete(db: Db, connectionIds: Iterable<string>): Promise<
     updated_at: new Date().toISOString(),
   }));
   if (rows.length === 0) return;
-  const { error } = await db.from(STATE).upsert(rows, { onConflict: "connection_id" });
+  const { error } = await withRetry(() => db.from(STATE).upsert(rows, { onConflict: "connection_id" }));
   report("markIncomplete", error);
+}
+
+/** Makes sure the worker knows a store that has rows but was never reconciled. A store it already
+ *  knows is left as it is. */
+export async function requestMirrorRepair(connectionId: string): Promise<void> {
+  const db = await database();
+  if (!db) return;
+  try {
+    const { error } = await db
+      .from(STATE)
+      .upsert({ connection_id: connectionId, complete_at: null }, { onConflict: "connection_id", ignoreDuplicates: true });
+    report("request repair", error);
+  } catch (error) {
+    console.warn("[acs/mirror requestMirrorRepair]", error instanceof Error ? error.message : error);
+  }
+}
+
+/**
+ * The stores whose mirror needs a walk of ACS, oldest first: every untrusted one that has been quiet
+ * for a while, or, when there is none, the few whose last reconciliation is too old.
+ */
+export async function listMirrorsToRepair(limits: { untrusted: number; aged: number }): Promise<string[]> {
+  const db = await database();
+  if (!db) return [];
+  const ids = (data: unknown) => ((data ?? []) as Array<{ connection_id: string }>).map((row) => row.connection_id);
+  const untrusted = await db
+    .from(STATE)
+    .select("connection_id")
+    .is("complete_at", null)
+    .lt("updated_at", new Date(Date.now() - MIRROR_REPAIR_QUIET_MS).toISOString())
+    .order("updated_at", { ascending: true })
+    .limit(limits.untrusted);
+  if (untrusted.error) {
+    report("list untrusted", untrusted.error);
+    return [];
+  }
+  if (ids(untrusted.data).length > 0) return ids(untrusted.data);
+  const aged = await db
+    .from(STATE)
+    .select("connection_id")
+    .lt("complete_at", new Date(Date.now() - MIRROR_REPAIR_AGE_MS).toISOString())
+    .order("complete_at", { ascending: true })
+    .limit(limits.aged);
+  report("list aged", aged.error);
+  return aged.error ? [] : ids(aged.data);
 }
 
 /** After a successful ACS import: the documents it wrote, as ACS now holds them. */
@@ -337,6 +416,7 @@ interface MirrorRowRead {
 /**
  * One Stage 5 page from the mirror, or null when the mirror is not trusted for this store (never
  * reconciled, a write failed since, or the tables do not exist) and the caller must read ACS.
+ * Throws `MirrorReadError` when the database could not answer, which is no reason to read ACS.
  *
  * Same ordering as the ACS walk: each parent, then its variants.
  */
@@ -359,8 +439,8 @@ export async function readMirrorPage(
       .eq("connection_id", connectionId)
       .maybeSingle();
     if (stateError) {
-      report("read state", stateError);
-      return null;
+      if (missingTable(stateError)) return null;
+      throw new MirrorReadError("read a store's state", stateError);
     }
     const stateCompleteAt = (state as { complete_at: string | null } | null)?.complete_at ?? null;
     if (!stateCompleteAt && !read.allowUntrusted) return null;
@@ -396,8 +476,8 @@ export async function readMirrorPage(
       countRows(db, connectionId),
     ]);
     if (error) {
-      report("read page", error);
-      return null;
+      if (missingTable(error)) return null;
+      throw new MirrorReadError("read a page", error);
     }
     const totals = summarize(raw ?? []);
     // A page filtered only by type and availability takes its total from the per-type counts it
@@ -424,8 +504,7 @@ export async function readMirrorPage(
     );
     return { rows, total, counts: totals, completeAt };
   } catch (error) {
-    console.warn("[acs/mirror readMirrorPage]", error instanceof Error ? error.message : error);
-    return null;
+    throw error instanceof MirrorReadError ? error : new MirrorReadError("read a page", error);
   }
 }
 
@@ -439,9 +518,10 @@ interface MirrorDocumentRead {
 
 /**
  * Every in-stock PRIMARY document of one store, as the path config reads them (`pathConfigDocument`),
- * or null when the caller must walk ACS instead: the mirror is not trusted, its last reconciliation
- * is older than `MIRROR_RECONCILE_MAX_AGE_MS` (the walk reconciles it again), or a row predates
- * documents being kept. Availability comes from its column, which an out-of-stock patch updates.
+ * or null when the caller must walk ACS instead: the mirror is not trusted, nothing has reconciled it
+ * for `MIRROR_TRUST_MAX_AGE_MS`, or a row predates documents being kept. Availability comes from its
+ * column, which an out-of-stock patch updates. Throws `MirrorReadError` when the database could not
+ * answer.
  */
 export async function readMirrorDocuments(connectionId: string): Promise<AcsProduct[] | null> {
   const documents: AcsProduct[] = [];
@@ -463,32 +543,33 @@ export async function readMirrorDocumentPages(
   const db = await database();
   if (!db) return false;
   try {
-    const { data: state, error: stateError } = await db
-      .from(STATE)
-      .select("complete_at")
-      .eq("connection_id", connectionId)
-      .maybeSingle();
+    const { data: state, error: stateError } = await withRetry(() =>
+      db.from(STATE).select("complete_at").eq("connection_id", connectionId).maybeSingle(),
+    );
     if (stateError) {
-      report("read documents state", stateError);
-      return false;
+      if (missingTable(stateError)) return false;
+      throw new MirrorReadError("read a store's state", stateError);
     }
     const completeAt = (state as { complete_at: string | null } | null)?.complete_at;
-    if (!completeAt || Date.now() - Date.parse(completeAt) > MIRROR_RECONCILE_MAX_AGE_MS) return false;
+    if (!completeAt || Date.now() - Date.parse(completeAt) > MIRROR_TRUST_MAX_AGE_MS) return false;
 
     // Keyset paging: each page starts after the last id of the one before, so page 50 costs what
     // page 1 does. An offset re-reads every earlier document and runs into the statement timeout.
     for (let after: string | null = null; ; ) {
-      let query = db
-        .from(MIRROR)
-        .select("acs_id, availability, document")
-        .eq("connection_id", connectionId)
-        .eq("product_type", "PRIMARY")
-        .eq("availability", "IN_STOCK");
-      if (after !== null) query = query.gt("acs_id", after);
-      const { data, error } = await query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
+      const from: string | null = after;
+      const { data, error } = await withRetry(() => {
+        let query = db
+          .from(MIRROR)
+          .select("acs_id, availability, document")
+          .eq("connection_id", connectionId)
+          .eq("product_type", "PRIMARY")
+          .eq("availability", "IN_STOCK");
+        if (from !== null) query = query.gt("acs_id", from);
+        return query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
+      });
       if (error) {
-        report("read documents", error);
-        return false;
+        if (missingTable(error)) return false;
+        throw new MirrorReadError("read a store's documents", error);
       }
       const rows = (data ?? []) as MirrorDocumentRead[];
       const page: AcsProduct[] = [];
@@ -501,8 +582,7 @@ export async function readMirrorDocumentPages(
       after = rows[rows.length - 1].acs_id;
     }
   } catch (error) {
-    console.warn("[acs/mirror readMirrorDocuments]", error instanceof Error ? error.message : error);
-    return false;
+    throw error instanceof MirrorReadError ? error : new MirrorReadError("read a store's documents", error);
   }
 }
 

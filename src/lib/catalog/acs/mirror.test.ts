@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AcsProduct } from "./types";
 
 type Op = [method: string, ...args: unknown[]];
@@ -207,13 +207,86 @@ describe("readMirrorDocuments", () => {
     answer = (call) => (call.table === "acs_catalog_mirror_state" ? { data: { complete_at: null } } : { data: [] });
     expect(await readMirrorDocuments(STORE)).toBeNull();
 
-    const old = new Date(Date.now() - 7 * 60 * 60_000).toISOString();
+    const old = new Date(Date.now() - 15 * 24 * 60 * 60_000).toISOString();
     answer = (call) => (call.table === "acs_catalog_mirror_state" ? { data: { complete_at: old } } : { data: [] });
     expect(await readMirrorDocuments(STORE)).toBeNull();
 
     answer = (call) =>
       call.table === "acs_catalog_mirror_state" ? trusted() : { data: [{ availability: "IN_STOCK", document: null }] };
     expect(await readMirrorDocuments(STORE)).toBeNull();
+  });
+});
+
+// A timed-out read that sends its caller to walk ACS rewrites the whole store into the database that
+// is already too slow to answer.
+describe("a database that cannot answer", () => {
+  const timeout = { error: { code: "57014", message: "canceling statement due to statement timeout" } };
+  const trusted = () => ({ data: { complete_at: new Date().toISOString() } });
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("fails a Step 5 page instead of reporting the mirror as untrusted", async () => {
+    answer = (call) => (call.table === "acs_catalog_mirror_state" ? trusted() : timeout);
+    await expect(readMirrorPage(STORE, { offset: 0, limit: 25 }, { allowUntrusted: true })).rejects.toBeInstanceOf(mirror.MirrorReadError);
+
+    answer = () => timeout;
+    await expect(readMirrorPage(STORE, { offset: 0, limit: 25 }, { allowUntrusted: true })).rejects.toBeInstanceOf(mirror.MirrorReadError);
+  });
+
+  it("retries a path-config page, then carries on from the same place", async () => {
+    let failures = 1;
+    const document = { id: `${STORE}_1` };
+    answer = (call) => {
+      if (call.table === "acs_catalog_mirror_state") return trusted();
+      return failures-- > 0 ? timeout : { data: [{ acs_id: "1", availability: "IN_STOCK", document }] };
+    };
+    const read = readMirrorDocuments(STORE);
+    await vi.runAllTimersAsync();
+    expect(await read).toHaveLength(1);
+  });
+
+  it("fails the path-config read once the retries are used up", async () => {
+    answer = (call) => (call.table === "acs_catalog_mirror_state" ? trusted() : timeout);
+    const read = expect(readMirrorDocuments(STORE)).rejects.toBeInstanceOf(mirror.MirrorReadError);
+    await vi.runAllTimersAsync();
+    await read;
+  });
+
+  it("retries taking the trust away, so a missed write never leaves a wrong mirror trusted", async () => {
+    let stateWrites = 0;
+    answer = (call) => {
+      if (call.table === "acs_catalog_mirror") return timeout;
+      return ++stateWrites === 1 ? timeout : { error: null };
+    };
+    const written = mirrorImported([product("1")]);
+    await vi.runAllTimersAsync();
+    await written;
+    expect(stateWrites).toBe(2);
+  });
+});
+
+describe("listMirrorsToRepair", () => {
+  const isUntrustedQuery = (ops: Op[]) => ops.some((op) => op[0] === "is");
+
+  it("takes the untrusted stores that have been quiet for a while, before any old one", async () => {
+    answer = (call) => ({ data: isUntrustedQuery(call.ops) ? [{ connection_id: STORE }] : [{ connection_id: "old" }] });
+
+    expect(await mirror.listMirrorsToRepair({ untrusted: 20, aged: 3 })).toEqual([STORE]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].ops).toContainEqual(["lt", "updated_at", expect.any(String)]);
+  });
+
+  it("takes old reconciliations only when every store is trusted", async () => {
+    answer = (call) => ({ data: isUntrustedQuery(call.ops) ? [] : [{ connection_id: "old" }] });
+
+    expect(await mirror.listMirrorsToRepair({ untrusted: 20, aged: 3 })).toEqual(["old"]);
+    expect(calls[1].ops).toContainEqual(["limit", 3]);
+  });
+
+  it("repairs nothing while the database cannot say what needs it", async () => {
+    answer = () => ({ error: { code: "57014", message: "timeout" } });
+    expect(await mirror.listMirrorsToRepair({ untrusted: 20, aged: 3 })).toEqual([]);
   });
 });
 

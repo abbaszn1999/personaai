@@ -11,6 +11,11 @@ const runSetupResetCleanupPass = vi.fn(async () => []);
 const claimScheduledJob = vi.fn<(name: string, everySeconds: number) => Promise<boolean>>(async () => false);
 const runCatalogReconcilePass = vi.fn(async () => ({ reconciled: [], pathConfigs: [], billingGaps: 0 }));
 
+const runMirrorRepairPass = vi.fn(async () => [] as string[]);
+/** Lets only the named job be claimed, and counts the claims made for it. */
+const claimOnly = (job: string) => claimScheduledJob.mockImplementation(async (name) => name === job);
+const claimsOf = (job: string) => claimScheduledJob.mock.calls.filter(([name]) => name === job).length;
+
 vi.mock("./jobs", () => ({ runCatalogEnqueuePass: () => runCatalogEnqueuePass() }));
 vi.mock("@/lib/db/scheduled-jobs", () => ({
   claimScheduledJob: (name: string, everySeconds: number) => claimScheduledJob(name, everySeconds),
@@ -19,6 +24,11 @@ vi.mock("./reconcile", () => ({
   RECONCILE_JOB: "catalog-reconcile",
   RECONCILE_EVERY_SECONDS: 3600,
   runCatalogReconcilePass: () => runCatalogReconcilePass(),
+}));
+vi.mock("./acs/mirror-repair", () => ({
+  MIRROR_REPAIR_JOB: "mirror-repair",
+  MIRROR_REPAIR_LEASE_SECONDS: 180,
+  runMirrorRepairPass: () => runMirrorRepairPass(),
 }));
 vi.mock("./start-from-scratch", () => ({ runSetupResetCleanupPass: () => runSetupResetCleanupPass() }));
 vi.mock("@/lib/sizing/jobs", () => ({ runSizingJobPass: () => runSizingJobPass() }));
@@ -201,7 +211,7 @@ describe("hourly reconcile", () => {
   });
 
   it("runs the reconcile only when this instance wins the hour's claim", async () => {
-    claimScheduledJob.mockResolvedValueOnce(true);
+    claimOnly("catalog-reconcile");
 
     await runCatalogTick();
     await settle();
@@ -211,8 +221,6 @@ describe("hourly reconcile", () => {
   });
 
   it("does not run it when another instance holds the claim", async () => {
-    claimScheduledJob.mockResolvedValueOnce(false);
-
     await runCatalogTick();
     await settle();
 
@@ -221,7 +229,7 @@ describe("hourly reconcile", () => {
 
   it("asks at most once a minute, and never while a pass is still running", async () => {
     let finish: () => void = () => undefined;
-    claimScheduledJob.mockResolvedValue(true);
+    claimOnly("catalog-reconcile");
     runCatalogReconcilePass.mockImplementationOnce(
       () => new Promise((resolve) => (finish = () => resolve({ reconciled: [], pathConfigs: [], billingGaps: 0 }))),
     );
@@ -237,9 +245,40 @@ describe("hourly reconcile", () => {
     await settle();
     await runCatalogTick();
     await settle();
-    expect(claimScheduledJob).toHaveBeenCalledTimes(2);
+    expect(claimsOf("catalog-reconcile")).toBe(2);
 
     await runCatalogTick();
-    expect(claimScheduledJob).toHaveBeenCalledTimes(2);
+    expect(claimsOf("catalog-reconcile")).toBe(2);
+  });
+
+  it("repairs mirrors only on the instance that holds the claim", async () => {
+    await runCatalogTick();
+    await settle();
+    expect(claimScheduledJob).toHaveBeenCalledWith("mirror-repair", 180);
+    expect(runMirrorRepairPass).not.toHaveBeenCalled();
+
+    claimOnly("mirror-repair");
+    clock += 2 * 60_000;
+    vi.setSystemTime(clock);
+    await runCatalogTick();
+    await settle();
+    expect(runMirrorRepairPass).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts no second repair while one is still walking", async () => {
+    let finish: () => void = () => undefined;
+    claimOnly("mirror-repair");
+    runMirrorRepairPass.mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve([]))));
+
+    await runCatalogTick();
+    await settle();
+    clock += 10 * 60_000;
+    vi.setSystemTime(clock);
+    await runCatalogTick();
+    await settle();
+    expect(runMirrorRepairPass).toHaveBeenCalledTimes(1);
+
+    finish();
+    await settle();
   });
 });

@@ -147,6 +147,9 @@ function AcsSizingPayloadModal({ row, onClose }: { row: AcsStageFiveRow; onClose
 
 /** How often a view the server is still rebuilding is asked for again. */
 const REFRESH_POLL_MS = 3_000;
+/** The published catalog's rows are already complete while the server double-checks them against
+ *  ACS, which can take many minutes: nothing to gain from asking every few seconds. */
+const PUBLISHED_REFRESH_POLL_MS = 30_000;
 const SESSION_CACHE_PREFIX = "persona:stage5:";
 /** Session storage is a few megabytes per origin; a 500-row page with every fit row can approach
  *  that, and failing to cache one is better than evicting everything else. */
@@ -280,7 +283,7 @@ export function StageFiveAcsTable({
       if (body.refreshing) {
         window.setTimeout(() => {
           if (requestController.current === null) setPollTick((tick) => tick + 1);
-        }, REFRESH_POLL_MS);
+        }, body.source === "acs" ? PUBLISHED_REFRESH_POLL_MS : REFRESH_POLL_MS);
       }
     } catch (caught) {
       if (controller.signal.aborted) return;

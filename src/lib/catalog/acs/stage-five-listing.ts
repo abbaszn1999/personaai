@@ -70,13 +70,8 @@ function sortCatalog(products: AcsProduct[]): AcsProduct[] {
   });
 }
 
-/**
- * Walks the shared catalog and hands this store's documents over a page at a time, holding none
- * of them afterwards: a large store has hundreds of thousands of documents (560,000 for 54,000
- * products), more than the server can hold at once.
- */
-async function forEachConnectionPage(
-  connectionId: string,
+/** Walks the shared catalog, every tenant's documents, a page at a time. */
+async function forEachCatalogPage(
   readMask: string | undefined,
   onPage: (products: AcsProduct[]) => Promise<void> | void,
 ): Promise<void> {
@@ -88,8 +83,7 @@ async function forEachConnectionPage(
     // mirror reconcile would then delete every document on the pages never read.
     if (page >= MAX_CATALOG_PAGES) throw new Error(`ACS catalog walk passed ${MAX_CATALOG_PAGES} pages without ending.`);
     const response = await listProducts(pageToken, readMask ? { readMask } : undefined);
-    const mine = (response.products ?? []).filter((product) => belongsToConnection(product, connectionId));
-    if (mine.length > 0) await onPage(mine);
+    if (response.products?.length) await onPage(response.products);
 
     if (!response.nextPageToken) return;
     if (seenTokens.has(response.nextPageToken)) {
@@ -98,6 +92,22 @@ async function forEachConnectionPage(
     seenTokens.add(response.nextPageToken);
     pageToken = response.nextPageToken;
   }
+}
+
+/**
+ * Walks the shared catalog and hands this store's documents over a page at a time, holding none
+ * of them afterwards: a large store has hundreds of thousands of documents (560,000 for 54,000
+ * products), more than the server can hold at once.
+ */
+async function forEachConnectionPage(
+  connectionId: string,
+  readMask: string | undefined,
+  onPage: (products: AcsProduct[]) => Promise<void> | void,
+): Promise<void> {
+  await forEachCatalogPage(readMask, async (products) => {
+    const mine = products.filter((product) => belongsToConnection(product, connectionId));
+    if (mine.length > 0) await onPage(mine);
+  });
 }
 
 /** The whole store in memory. Only for when the mirror cannot be used (its tables are missing):
@@ -152,31 +162,38 @@ export async function readConnectionCatalog(connectionId: string): Promise<AcsPr
   return sortCatalog(products);
 }
 
-/** Reconciliations running in this process, one per store at most. */
-const reconciling = new Map<string, Promise<void>>();
-
 /**
- * Walks this store's ACS documents and makes the mirror match them. Skipped while a publish is
- * writing — every one of its writes reaches the mirror anyway, and a walk overlapping them could
- * only reconcile against a catalog that is still changing.
+ * Makes these stores' mirrors match ACS, in one walk of the shared catalog however many they are:
+ * ACS lists every tenant's documents to find one store's, so a walk each would cost as many times
+ * more. Returns the stores now trusted. A store whose write failed is left for a later attempt, and
+ * the walk ends early once every one of them has.
+ *
+ * Only the worker's repair pass calls this. Nothing a merchant opens may: a read that timed out
+ * starting a walk loads the database hardest exactly when it is slowest.
  */
-function reconcileInBackground(connectionId: string): void {
-  if (reconciling.has(connectionId)) return;
-  const job = (async () => {
-    const { getLatestSizingRun } = await import("@/lib/db/sizing-runs");
-    const run = await getLatestSizingRun(connectionId);
-    if (run?.stage === "publish" && (run.status === "pending" || run.status === "running")) return;
-    const mirror = await import("./mirror");
-    const reconciler = mirror.createMirrorReconciler(connectionId, Date.now());
-    let reconciled = true;
-    await forEachConnectionPage(connectionId, LISTING_READ_MASK, async (page) => {
-      if (reconciled) reconciled = await reconciler.add(page);
+export async function reconcileMirrors(connectionIds: readonly string[]): Promise<string[]> {
+  const mirror = await import("./mirror");
+  const startedAt = Date.now();
+  const open = new Map(connectionIds.map((id) => [id, mirror.createMirrorReconciler(id, startedAt)]));
+  const ALL_FAILED = new Error("Every store's mirror write failed.");
+  try {
+    await forEachCatalogPage(LISTING_READ_MASK, async (products) => {
+      for (const [connectionId, reconciler] of open) {
+        const mine = products.filter((product) => belongsToConnection(product, connectionId));
+        if (mine.length > 0 && !(await reconciler.add(mine))) open.delete(connectionId);
+      }
+      if (open.size === 0) throw ALL_FAILED;
     });
-    if (reconciled) await reconciler.finish();
-  })()
-    .catch((error) => console.error("[acs/stage-five-listing reconcile]", connectionId, error))
-    .finally(() => reconciling.delete(connectionId));
-  reconciling.set(connectionId, job);
+  } catch (error) {
+    if (error !== ALL_FAILED) throw error;
+  }
+  const trusted: string[] = [];
+  for (const [connectionId, reconciler] of open) {
+    if (!(await reconciler.finish())) continue;
+    clearAcsStageFiveCache(connectionId);
+    trusted.push(connectionId);
+  }
+  return trusted;
 }
 
 export async function listAcsStageFiveProducts(
@@ -189,20 +206,16 @@ export async function listAcsStageFiveProducts(
     brandTypes?: ReadonlyMap<string, BrandType>;
   },
 ): Promise<AcsStageFiveListing & { builtAt: number; refreshing: boolean }> {
-  // The mirror pages this store in the database. It answers only once a walk has reconciled it, so
-  // until then (and whenever it is not trusted) this falls through to the walk below, which is also
-  // what reconciles it.
+  // The mirror pages this store in the database. A database too busy to answer throws, and the
+  // merchant is asked to try again; only missing mirror tables fall through to the walk below.
   const mirror = await import("./mirror");
   const mirrored = await mirror.readMirrorPage(connectionId, options, { allowUntrusted: true });
   if (mirrored) {
-    // Not reconciled yet (a first publish): its rows are what the publish wrote, shown while a walk
-    // reconciles them a page at a time. Walking into memory instead is what a large store cannot do.
-    if (mirrored.completeAt === null) {
-      reconcileInBackground(connectionId);
-      return { rows: mirrored.rows, total: mirrored.total, counts: mirrored.counts, builtAt: Date.now(), refreshing: true };
-    }
-    if (Date.now() - mirrored.completeAt > mirror.MIRROR_RECONCILE_MAX_AGE_MS) reconcileInBackground(connectionId);
-    return { rows: mirrored.rows, total: mirrored.total, counts: mirrored.counts, builtAt: Date.now(), refreshing: false };
+    // Not reconciled (a first publish, or a write that failed since): its rows are what the publish
+    // wrote, shown as updating until the worker's repair pass has checked them against ACS.
+    const refreshing = mirrored.completeAt === null;
+    if (refreshing) void mirror.requestMirrorRepair(connectionId);
+    return { rows: mirrored.rows, total: mirrored.total, counts: mirrored.counts, builtAt: Date.now(), refreshing };
   }
 
   const result = await listings.get(connectionId, {

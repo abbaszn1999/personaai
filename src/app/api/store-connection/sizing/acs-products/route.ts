@@ -2,6 +2,7 @@ import { getCurrentUser } from "@/modules/auth/lib/get-user";
 import { getStoreConnectionByOwner } from "@/lib/db/store-connections";
 import { getLatestSizingRun } from "@/lib/db/sizing-runs";
 import { isAcsConfigured } from "@/lib/catalog/acs/config";
+import { MirrorReadError } from "@/lib/catalog/acs/mirror";
 import { listAcsStageFiveProducts } from "@/lib/catalog/acs/stage-five-listing";
 import { listGeneratedAcsStageFiveProducts, previewNotReadyResponse } from "@/lib/catalog/acs/stage-five-preview";
 import { listSizingCoverage, type BrandType } from "@/lib/db/sizing-coverage";
@@ -76,6 +77,13 @@ export async function GET(request: Request) {
   } catch (error) {
     const notReady = previewNotReadyResponse(error);
     if (notReady) return notReady;
+    if (error instanceof MirrorReadError) {
+      console.warn("[store-connection sizing/acs-products GET]", error.message);
+      return Response.json(
+        { error: "Your catalog is busy right now. Try again in a moment." },
+        { status: 503, headers: { "Retry-After": "10" } },
+      );
+    }
     console.error("[store-connection sizing/acs-products GET]", error);
     return Response.json({ error: "Could not read the ACS sizing catalog." }, { status: 500 });
   }

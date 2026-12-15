@@ -32,12 +32,13 @@ const recentFailures = new Map<string, number>();
 const FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 
 /** The config of the store's ACS documents: from its mirror when that is trusted, otherwise a walk
- *  of the shared catalog, which also reconciles the mirror for the next rebuild. Read a page at a
- *  time either way: a large store's documents do not fit in memory together. */
+ *  of the shared catalog, which also reconciles the mirror for the next rebuild. A database too busy
+ *  to answer throws rather than walking, and the rebuild is retried later. Read a page at a time
+ *  either way: a large store's documents do not fit in memory together. */
 async function buildFromCatalog(connectionId: string, options: BuildPathConfigOptions): Promise<PersonaPathConfig> {
   const fromMirror = createPathConfigBuilder(options);
   if (await readMirrorDocumentPages(connectionId, (page) => fromMirror.add(page))) return fromMirror.finish();
-  // The mirror gave up part-way (or never answered): start over from ACS.
+  // The mirror is not trusted, or holds a row without its document: start over from ACS.
   const fromAcs = createPathConfigBuilder(options);
   await readConnectionCatalogPages(connectionId, (page) => fromAcs.add(page));
   return fromAcs.finish();

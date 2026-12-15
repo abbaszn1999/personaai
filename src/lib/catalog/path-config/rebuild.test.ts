@@ -66,6 +66,13 @@ describe("rebuildPersonaPathConfig", () => {
     expect(deps.readConnectionCatalog).toHaveBeenCalledWith("store", { publishedAt: null });
   });
 
+  it("does not walk ACS when the database could not answer, and flags the config for a retry", async () => {
+    deps.readMirrorDocuments.mockRejectedValue(new Error("statement timeout"));
+    expect(await rebuildPersonaPathConfig("busy-store")).toBeNull();
+    expect(deps.readConnectionCatalog).not.toHaveBeenCalled();
+    expect(deps.markPersonaPathConfigStale).toHaveBeenCalledWith("busy-store");
+  });
+
   it("groups brands the way the store's brand mapping does", async () => {
     deps.readMirrorDocuments.mockResolvedValue([
       acsProduct("a", "men > bottom > jean", 30, { brands: ["tom tailor"] }),

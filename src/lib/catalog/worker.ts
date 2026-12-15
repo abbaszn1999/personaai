@@ -5,6 +5,7 @@ import { runCatalogEnqueuePass } from "./jobs";
 import { drainCatalogQueue, settleFinishedRuns } from "./process-queue";
 import { runCmsColumnDiscoveryPass } from "./discover-cms-columns";
 import { runSetupResetCleanupPass } from "./start-from-scratch";
+import { MIRROR_REPAIR_JOB, MIRROR_REPAIR_LEASE_SECONDS, runMirrorRepairPass } from "./acs/mirror-repair";
 import { RECONCILE_EVERY_SECONDS, RECONCILE_JOB, runCatalogReconcilePass } from "./reconcile";
 
 /** Gap between idle polls. Short enough that saving a category selection feels like it starts
@@ -15,7 +16,7 @@ const IDLE_POLL_MS = 5_000;
  *  doesn't spin. */
 const ERROR_BACKOFF_MS = 30_000;
 
-/** How often an instance asks whether the hourly reconcile is due. */
+/** How often an instance asks whether the hourly reconcile, or a mirror repair, is due. */
 const RECONCILE_CHECK_MS = 60_000;
 
 /**
@@ -48,6 +49,8 @@ let setupResetPass: Promise<unknown> | null = null;
 let sizingPass: Promise<unknown> | null = null;
 let reconcilePass: Promise<unknown> | null = null;
 let nextReconcileCheck = 0;
+let repairPass: Promise<unknown> | null = null;
+let nextRepairCheck = 0;
 
 export function startCatalogWorker(): void {
   // Dev server module reloads re-run the startup hook; a second loop would double every
@@ -117,6 +120,18 @@ export async function runCatalogTick(): Promise<number> {
       .catch((err) => console.error("[catalog worker] reconcile pass failed", err))
       .finally(() => {
         reconcilePass = null;
+      });
+  }
+
+  // Store mirrors that stopped matching ACS are repaired here, never by whoever opens Step 5. Beside
+  // the loop for the same reason as above, and by one instance at a time across all of them.
+  if (!repairPass && Date.now() >= nextRepairCheck) {
+    nextRepairCheck = Date.now() + RECONCILE_CHECK_MS;
+    repairPass = claimScheduledJob(MIRROR_REPAIR_JOB, MIRROR_REPAIR_LEASE_SECONDS)
+      .then((claimed) => (claimed ? runMirrorRepairPass() : null))
+      .catch((err) => console.error("[catalog worker] mirror repair pass failed", err))
+      .finally(() => {
+        repairPass = null;
       });
   }
 
