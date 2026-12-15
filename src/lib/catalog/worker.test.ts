@@ -16,6 +16,10 @@ const runMirrorRepairPass = vi.fn(async () => [] as string[]);
 const claimOnly = (job: string) => claimScheduledJob.mockImplementation(async (name) => name === job);
 const claimsOf = (job: string) => claimScheduledJob.mock.calls.filter(([name]) => name === job).length;
 
+const dispatchBackgroundJobs = vi.fn(async () => 0);
+const workflowsTarget = vi.fn<() => object | null>(() => null);
+vi.mock("@/lib/jobs/dispatch", () => ({ dispatchBackgroundJobs: () => dispatchBackgroundJobs() }));
+vi.mock("@/lib/jobs/mode", () => ({ workflowsTarget: () => workflowsTarget() }));
 vi.mock("./jobs", () => ({ runCatalogEnqueuePass: () => runCatalogEnqueuePass() }));
 vi.mock("@/lib/db/scheduled-jobs", () => ({
   claimScheduledJob: (name: string, everySeconds: number) => claimScheduledJob(name, everySeconds),
@@ -101,6 +105,19 @@ describe("runCatalogTick", () => {
     vi.clearAllMocks();
     getCatalogQueueDepth.mockResolvedValue(0);
     drainCatalogQueue.mockResolvedValue(drainResult());
+  });
+
+  // The point of Workflows: the servers shoppers talk to start the work and do none of it.
+  it("only dispatches when jobs run on Render Workflows", async () => {
+    workflowsTarget.mockReturnValueOnce({});
+    getCatalogQueueDepth.mockResolvedValue(500);
+    await expect(runCatalogTick()).resolves.toBe(5_000);
+
+    expect(dispatchBackgroundJobs).toHaveBeenCalledTimes(1);
+    for (const work of [runCatalogEnqueuePass, runSizingJobPass, runCmsColumnDiscoveryPass, runSetupResetCleanupPass, drainCatalogQueue, settleFinishedRuns]) {
+      expect(work).not.toHaveBeenCalled();
+    }
+    expect(claimScheduledJob).not.toHaveBeenCalled();
   });
 
   it("does not touch the queue machinery when there is nothing queued", async () => {

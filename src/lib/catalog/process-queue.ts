@@ -26,6 +26,7 @@ import { saveSourceHashes } from "@/lib/db/catalog-source-hashes";
 import { retireStaleAcsProducts } from "@/lib/catalog/acs/catalog-reads";
 import { markAllPendingSyncProductsPublished } from "@/lib/db/sync-new-products";
 import { setupResetPending } from "@/lib/catalog/setup-reset-state";
+import { trackBackgroundWork } from "@/lib/runtime/background-work";
 import {
   getAcsPublishStampId,
   getActiveSizingRun,
@@ -196,7 +197,8 @@ export function settleFinishedRuns(): Promise<number> {
 let settling: Promise<number> | null = null;
 let settleAgain = false;
 
-async function settleFinishedRunsOnce(): Promise<number> {
+/** Runs whose queued work may be over, with the store each belongs to. */
+async function listSettleCandidates() {
   const [running, publishingRuns] = await Promise.all([
     listConnectionsBySyncStatus("indexing"),
     listActivePublishingSizingRuns(),
@@ -224,6 +226,17 @@ async function settleFinishedRunsOnce(): Promise<number> {
   const candidates = [...connectionsById.values()].filter(
     (connection) => connection.catalogSyncTotal > 0,
   );
+  return { candidates, publishingByConnection };
+}
+
+/** True while some store's run is open although its walk is over, so an empty queue means it can be
+ *  concluded. What tells the dispatcher to start the publish job with nothing left to publish. */
+export async function hasRunsToSettle(): Promise<boolean> {
+  return (await listSettleCandidates()).candidates.length > 0;
+}
+
+async function settleFinishedRunsOnce(): Promise<number> {
+  const { candidates, publishingByConnection } = await listSettleCandidates();
   if (candidates.length === 0) return 0;
 
   // Each store is judged on its own queued work. The shared queue holds every merchant's messages,
@@ -270,11 +283,13 @@ async function settleFinishedRunsOnce(): Promise<number> {
         // Everything this publish wrote carries its run id; whatever still carries another one was
         // written by an earlier catalog and is no longer part of this one. Not awaited: it pages the
         // shared ACS catalog, which must not hold up settling the other connections.
-        void retireStaleAcsProducts(connection.id, sizingRun.id)
-          .then(() => clearAcsStageFiveCache(connection.id))
-          .catch((error) =>
-            console.error("[catalog process-queue] retireStaleAcsProducts", connection.id, error),
-          );
+        trackBackgroundWork(
+          retireStaleAcsProducts(connection.id, sizingRun.id)
+            .then(() => clearAcsStageFiveCache(connection.id))
+            .catch((error) =>
+              console.error("[catalog process-queue] retireStaleAcsProducts", connection.id, error),
+            ),
+        );
       }
     }
     if (statusWritten && status === "ready") scheduleRebuildPersonaPathConfig(connection.id);

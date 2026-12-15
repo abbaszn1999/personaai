@@ -1,4 +1,4 @@
-import { claimScheduledJob } from "@/lib/db/scheduled-jobs";
+import { claimScheduledJob, lastScheduledClaims } from "@/lib/db/scheduled-jobs";
 import { getLatestSizingRun } from "@/lib/db/sizing-runs";
 import { listMirrorsToRepair } from "./mirror";
 import { reconcileMirrors } from "./stage-five-listing";
@@ -19,6 +19,20 @@ const LIMITS = { untrusted: 20, aged: 3 };
 async function isPublishing(connectionId: string): Promise<boolean> {
   const runs = await Promise.all([getLatestSizingRun(connectionId), getLatestSizingRun(connectionId, "delta")]);
   return runs.some((run) => run?.stage === "publish" && (run.status === "pending" || run.status === "running"));
+}
+
+/** Whether a pass started now would find a store to repair. Claims nothing. */
+export async function mirrorRepairDue(): Promise<boolean> {
+  const waiting = await listMirrorsToRepair(LIMITS);
+  if (waiting.length === 0) return false;
+  const tried = await lastScheduledClaims(`${MIRROR_REPAIR_JOB}:`);
+  if (!tried) return false;
+  const retryFrom = Date.now() - STORE_RETRY_SECONDS * 1000;
+  for (const connectionId of waiting) {
+    if ((tried.get(`${MIRROR_REPAIR_JOB}:${connectionId}`) ?? 0) > retryFrom) continue;
+    if (!(await isPublishing(connectionId))) return true;
+  }
+  return false;
 }
 
 /**

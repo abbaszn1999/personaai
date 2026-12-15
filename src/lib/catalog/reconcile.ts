@@ -1,13 +1,19 @@
 import { enqueueCatalogSync } from "./enqueue-sync";
-import { listConnectedStores, updateCatalogSyncState } from "@/lib/db/store-connections";
+import { listConnectedStores, updateCatalogSyncState, type StoreConnectionRow } from "@/lib/db/store-connections";
 import { rebuildStalePathConfigs } from "./path-config/rebuild";
 import { findBillingGaps } from "@/lib/db/session-usage";
 
 export const RECONCILE_JOB = "catalog-reconcile";
 export const RECONCILE_EVERY_SECONDS = 60 * 60;
 
+export interface ReconciledStore {
+  connectionId: string;
+  enqueued: number;
+  unchanged: number;
+}
+
 export interface ReconcilePassResult {
-  reconciled: Array<{ connectionId: string; enqueued: number; unchanged: number }>;
+  reconciled: ReconciledStore[];
   pathConfigs: Awaited<ReturnType<typeof rebuildStalePathConfigs>>;
   billingGaps: number;
 }
@@ -35,38 +41,45 @@ export async function runCatalogReconcilePass(): Promise<ReconcilePassResult> {
   const reconciled: ReconcilePassResult["reconciled"] = [];
 
   for (const connection of connections) {
-    // Skip anything mid-backfill: its walk is already enqueueing the selection, and a reconcile
-    // on top would duplicate that work rather than add to it. Also skips stores with no
-    // selection yet, which are `idle` and have nothing to reconcile against.
-    if (connection.catalogSyncStatus !== "ready") continue;
-
     try {
-      // Only what changed since it was last written: the walk still reads the whole selection
-      // from the store, but ACS and the queue are only touched for products that differ.
-      const result = await enqueueCatalogSync(connection, { skipUnchanged: true });
-
-      // Anything enqueued means the catalog is briefly out of date again, so the flag goes
-      // back to indexing — retrieval's fallback and the progress UI both read it. The total is
-      // incremented rather than reset: `process-queue.ts`'s progress is a running delta against
-      // it (there is no local table left to recount an absolute total from), so a reconcile
-      // pass that doesn't grow the total would make its own progress look complete instantly.
-      if (result.enqueued > 0) {
-        await updateCatalogSyncState(connection.id, {
-          status: "indexing",
-          total: connection.catalogSyncTotal + result.enqueued,
-        });
-      }
-
-      reconciled.push({
-        connectionId: connection.id,
-        enqueued: result.enqueued,
-        unchanged: result.unchanged ?? 0,
-      });
+      const result = await reconcileStore(connection);
+      if (result) reconciled.push(result);
     } catch (err) {
       console.error("[catalog reconcile]", connection.id, err);
     }
   }
 
+  return { reconciled, ...(await runCatalogUpkeep()) };
+}
+
+/** One store's share of the pass. Null for a store with nothing to reconcile against. */
+export async function reconcileStore(connection: StoreConnectionRow): Promise<ReconciledStore | null> {
+  // Skip anything mid-backfill: its walk is already enqueueing the selection, and a reconcile
+  // on top would duplicate that work rather than add to it. Also skips stores with no
+  // selection yet, which are `idle` and have nothing to reconcile against.
+  if (connection.catalogSyncStatus !== "ready") return null;
+
+  // Only what changed since it was last written: the walk still reads the whole selection
+  // from the store, but ACS and the queue are only touched for products that differ.
+  const result = await enqueueCatalogSync(connection, { skipUnchanged: true });
+
+  // Anything enqueued means the catalog is briefly out of date again, so the flag goes
+  // back to indexing — retrieval's fallback and the progress UI both read it. The total is
+  // incremented rather than reset: `process-queue.ts`'s progress is a running delta against
+  // it (there is no local table left to recount an absolute total from), so a reconcile
+  // pass that doesn't grow the total would make its own progress look complete instantly.
+  if (result.enqueued > 0) {
+    await updateCatalogSyncState(connection.id, {
+      status: "indexing",
+      total: connection.catalogSyncTotal + result.enqueued,
+    });
+  }
+
+  return { connectionId: connection.id, enqueued: result.enqueued, unchanged: result.unchanged ?? 0 };
+}
+
+/** The hourly checks that cover every store at once. */
+export async function runCatalogUpkeep(): Promise<Omit<ReconcilePassResult, "reconciled">> {
   // Webhook edits only flag the path config stale; this is where those rows are rebuilt, so a
   // merchant's single-product edits reach the agents' prompt without waiting for a full sync.
   const pathConfigs = await rebuildStalePathConfigs();
@@ -80,5 +93,5 @@ export async function runCatalogReconcilePass(): Promise<ReconcilePassResult> {
     );
   }
 
-  return { reconciled, pathConfigs, billingGaps: billingGaps.length };
+  return { pathConfigs, billingGaps: billingGaps.length };
 }

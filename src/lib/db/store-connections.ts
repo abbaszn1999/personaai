@@ -503,6 +503,22 @@ export async function listConnectedStores(): Promise<StoreConnectionRow[]> {
   return (data ?? []).map(rowToConnection);
 }
 
+/** The stores the hourly sync covers, ids only: it is asked often, and the full rows are large. */
+export async function listSyncableStoreIds(): Promise<string[]> {
+  const { data, error } = await db
+    .from("store_connections")
+    .select("id")
+    .eq("status", "connected")
+    .eq("catalog_sync_status", "ready");
+
+  if (error) {
+    console.error("[db/store-connections listSyncableStoreIds]", error);
+    return [];
+  }
+
+  return (data ?? []).map((row) => String(row.id));
+}
+
 /** Every connection still on an older Persona taxonomy, whatever its connection status. */
 export async function listConnectionsBelowTaxonomyVersion(version: number): Promise<StoreConnectionRow[]> {
   const { data, error } = await db.from("store_connections").select("*").lt("persona_taxonomy_version", version);

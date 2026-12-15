@@ -1,4 +1,5 @@
 import { addAcsSearch, type SessionMeter } from "@/lib/billing/session-meter";
+import { backgroundJobsUseWorkflows } from "@/lib/jobs/mode";
 import { getAcsAccessToken } from "./auth";
 import { branchPath, catalogPath, defaultPlacementPath, getAcsConfig } from "./config";
 import { categoryScopeFilterClause, merchantFilterClause } from "./isolation";
@@ -177,8 +178,38 @@ const importStarts: number[] = [];
  *  reading the same free slot. */
 let importSlotQueue: Promise<void> = Promise.resolve();
 
-/** Waits until starting one more import call keeps this process within `importsPerMinute()`. */
-export function acquireImportSlot(): Promise<void> {
+/** Imports a minute for every machine together when jobs run on Render Workflows: Google allows 100,
+ *  and a burst of a few on top of this stays under it. */
+const DEFAULT_SHARED_IMPORTS_PER_MINUTE = 90;
+const SHARED_IMPORT_BURST = 5;
+
+let sharedLimiter: Promise<typeof import("@/lib/db/background-jobs") | null> | null = null;
+
+function sharedImportsPerMinute(): number {
+  const configured = Number(process.env.ACS_SHARED_IMPORTS_PER_MINUTE);
+  return Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_SHARED_IMPORTS_PER_MINUTE;
+}
+
+/** Waits for this machine's turn in the allowance they all share. False when the database did not
+ *  answer, and the caller falls back to a limit of its own. */
+async function waitForSharedImportSlot(): Promise<boolean> {
+  // Loaded on first use, and once: this module also serves scripts with no database settings.
+  sharedLimiter ??= import("@/lib/db/background-jobs").catch(() => null);
+  const limiter = await sharedLimiter;
+  const waitMs = limiter && (await limiter.reserveRateSlot("acs-imports", sharedImportsPerMinute(), SHARED_IMPORT_BURST));
+  if (waitMs === null) return false;
+  if (waitMs > 0) await sleep(waitMs);
+  return true;
+}
+
+/** Waits until starting one more import call keeps within the import quota: the allowance shared by
+ *  every machine when jobs run on Workflows, otherwise this process's own `importsPerMinute()`. */
+export async function acquireImportSlot(): Promise<void> {
+  if (backgroundJobsUseWorkflows() && (await waitForSharedImportSlot())) return;
+  return acquireOwnImportSlot();
+}
+
+function acquireOwnImportSlot(): Promise<void> {
   const slot = importSlotQueue.then(async () => {
     const limit = importsPerMinute();
     for (;;) {

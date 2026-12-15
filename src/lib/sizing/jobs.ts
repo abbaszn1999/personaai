@@ -18,6 +18,7 @@ import { runSizingScan } from "./scan";
 import { loadSizingResolutionContext, resolveProductChart } from "./product-chart";
 import { runDeltaScan } from "@/lib/sync/delta-scan";
 import { runDeltaPublish } from "@/lib/sync/delta-publish";
+import { getCatalogQueueDepthForConnection } from "@/lib/db/catalog-queue";
 
 /**
  * Drives size-intelligence runs from the background, shared by the in-process worker and the
@@ -83,6 +84,35 @@ function sizingLanes(): number {
  * ever one merchant's, so no store's API sees more than one scan.
  */
 export async function runSizingJobPass(): Promise<SizingPassResult[]> {
+  const queued = await collectWaitingSizingRuns();
+  const results: SizingPassResult[] = [];
+  let next = 0;
+
+  const lane = async () => {
+    while (next < queued.length) {
+      const pending = queued[next++];
+      results.push(await claimAndAdvanceSizingRun(pending));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(sizingLanes(), queued.length) }, lane));
+
+  return results;
+}
+
+/** Advances one waiting run by a stage, unless another worker got to it first. */
+export async function claimAndAdvanceSizingRun(
+  pending: Pick<SizingRunRow, "id" | "connectionId" | "stage">,
+): Promise<SizingPassResult> {
+  // The claim is what makes two concurrent workers safe: both attempt the same guarded
+  // transition, exactly one gets a row back, and the loser skips rather than walking the same
+  // catalog twice.
+  const run = await claimSizingRun(pending.id);
+  if (!run) return { runId: pending.id, connectionId: pending.connectionId, stage: pending.stage, outcome: "skipped" };
+  return advanceRun(run);
+}
+
+/** The runs waiting on a job, oldest first, after returning abandoned ones to the queue. */
+export async function collectWaitingSizingRuns(): Promise<SizingRunRow[]> {
   const { pending: queued, stalled } = await listActionableSizingRuns(
     new Date(Date.now() - STALLED_AFTER_MS).toISOString()
   );
@@ -91,6 +121,12 @@ export async function runSizingJobPass(): Promise<SizingPassResult[]> {
   // coverage from the same catalog — so a torn-down worker should cost a merchant a delay, not a
   // failed pipeline they have to restart by hand.
   for (const run of stalled) {
+    // A publish hands its products to the shared queue and waits. Behind another store's large publish
+    // that wait is longer than the stall limit, and starting over would queue its whole catalog twice.
+    if (run.stage === "publish" && run.kind === "setup" && (await getCatalogQueueDepthForConnection(run.connectionId)) !== 0) {
+      await updateSizingRun(run.id, {});
+      continue;
+    }
     console.warn(
       `[sizing jobs] run ${run.id} stalled at stage "${run.stage}"` +
         `${run.phase ? ` (phase "${run.phase}")` : ""}; returning it to the queue`
@@ -108,26 +144,7 @@ export async function runSizingJobPass(): Promise<SizingPassResult[]> {
     });
   }
 
-  const results: SizingPassResult[] = [];
-  let next = 0;
-
-  const lane = async () => {
-    while (next < queued.length) {
-      const pending = queued[next++];
-      // The claim is what makes two concurrent workers safe: both attempt the same guarded
-      // transition, exactly one gets a row back, and the loser skips rather than walking the same
-      // catalog twice.
-      const run = await claimSizingRun(pending.id);
-      if (!run) {
-        results.push({ runId: pending.id, connectionId: pending.connectionId, stage: pending.stage, outcome: "skipped" });
-        continue;
-      }
-      results.push(await advanceRun(run));
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(sizingLanes(), queued.length) }, lane));
-
-  return results;
+  return queued;
 }
 
 async function advanceRun(run: SizingRunRow): Promise<SizingPassResult> {

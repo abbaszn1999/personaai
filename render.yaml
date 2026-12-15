@@ -1,6 +1,7 @@
-# Production topology for Persona. Chat and the catalog worker run as separate services from the same
-# build, so a large catalog sync never competes with shoppers' chats for CPU, memory or the ACS quota,
-# and the chat service can scale out on its own. Rate limits are shared through Key Value so adding
+# Production topology for Persona. The web service answers shoppers and merchants; every background job
+# runs on a machine of its own in the `persona-jobs` workflow, started when it is due and shut down when
+# it ends (see Documentation/BACKGROUND_JOBS.md). A large catalog sync therefore never competes with
+# shoppers' chats for CPU or memory, and the web service can scale out on its own. Rate limits are shared through Key Value so adding
 # chat instances does not multiply them.
 #
 # Secrets live in the `persona-secrets` group and are entered once in the Render Dashboard.
@@ -101,8 +102,17 @@ services:
       targetMemoryPercent: 75
     envVars:
       - fromGroup: persona-secrets
-      - key: CATALOG_WORKER
-        value: "0"
+      # The web servers only start jobs. Remove BACKGROUND_JOBS to run the jobs inside them again.
+      - key: BACKGROUND_JOBS
+        value: workflows
+      - key: BACKGROUND_WORKFLOW
+        fromService:
+          type: workflow
+          name: persona-jobs
+          property: slug
+      # A key that may only read workflows and run their tasks.
+      - key: RENDER_API_KEY
+        sync: false
       - key: NODE_VERSION
         value: "22"
       - key: REDIS_URL
@@ -111,18 +121,15 @@ services:
           name: persona-limits
           property: connectionString
 
-  - type: worker
-    name: persona-catalog-worker
+  - type: workflow
+    name: persona-jobs
     runtime: node
     region: frankfurt
-    plan: standard
-    buildCommand: corepack enable; pnpm install --frozen-lockfile; pnpm run build
-    startCommand: node node_modules/next/dist/bin/next start
+    buildCommand: corepack enable; NODE_ENV=development pnpm install --frozen-lockfile; pnpm run build:workflows
+    startCommand: node --enable-source-maps dist/workflows/index.mjs
     autoDeployTrigger: "off"
     envVars:
       - fromGroup: persona-secrets
-      - key: CATALOG_WORKER
-        value: "1"
       - key: NODE_VERSION
         value: "22"
 

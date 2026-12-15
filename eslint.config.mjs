@@ -11,6 +11,7 @@ const eslintConfig = defineConfig([
     ".next/**",
     "out/**",
     "build/**",
+    "dist/**",
     "next-env.d.ts",
     "website/**",
     // Client demo stores: downloaded copies of their Shopify themes (git-ignored)

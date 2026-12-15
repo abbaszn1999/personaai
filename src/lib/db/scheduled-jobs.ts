@@ -18,3 +18,14 @@ export async function claimScheduledJob(name: string, everySeconds: number): Pro
   }
   return data === true;
 }
+
+/** When each job whose name starts with `prefix` was last claimed, in epoch ms. Null when it cannot be
+ *  read, so nothing is taken for overdue because of a database error. */
+export async function lastScheduledClaims(prefix: string): Promise<Map<string, number> | null> {
+  const { data, error } = await db.from("scheduled_job_claims").select("name, claimed_at").like("name", `${prefix}%`);
+  if (error) {
+    console.error("[db/scheduled-jobs lastScheduledClaims]", prefix, error.message ?? error);
+    return null;
+  }
+  return new Map((data ?? []).map((row) => [String(row.name), Date.parse(String(row.claimed_at))]));
+}

@@ -1,6 +1,8 @@
 import { getCatalogQueueDepth } from "@/lib/db/catalog-queue";
 import { claimScheduledJob } from "@/lib/db/scheduled-jobs";
 import { runSizingJobPass } from "@/lib/sizing/jobs";
+import { dispatchBackgroundJobs } from "@/lib/jobs/dispatch";
+import { workflowsTarget } from "@/lib/jobs/mode";
 import { runCatalogEnqueuePass } from "./jobs";
 import { drainCatalogQueue, settleFinishedRuns } from "./process-queue";
 import { runCmsColumnDiscoveryPass } from "./discover-cms-columns";
@@ -78,12 +80,19 @@ async function loop(): Promise<void> {
 }
 
 /**
- * One unit of the worker's work: start any waiting walks, then drain whatever is queued.
+ * One unit of the worker's work: start any waiting walks, then drain whatever is queued. With jobs on
+ * Render Workflows it only starts a machine for each job that is due.
  *
  * Returns how long to wait before running again, so the caller does no scheduling arithmetic
  * of its own.
  */
 export async function runCatalogTick(): Promise<number> {
+  const workflows = workflowsTarget();
+  if (workflows) {
+    await dispatchBackgroundJobs(workflows);
+    return IDLE_POLL_MS;
+  }
+
   const started = await runCatalogEnqueuePass();
   for (const { connectionId, enqueued } of started) {
     console.log(`[catalog worker] enqueued ${enqueued} product(s) for ${connectionId}`);

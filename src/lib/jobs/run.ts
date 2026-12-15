@@ -1,0 +1,180 @@
+import { MIRROR_REPAIR_JOB, MIRROR_REPAIR_LEASE_SECONDS, runMirrorRepairPass } from "@/lib/catalog/acs/mirror-repair";
+import { runCmsColumnDiscoveryStep } from "@/lib/catalog/discover-cms-columns";
+import { startCatalogBackfill } from "@/lib/catalog/enqueue-sync";
+import { drainCatalogQueue, settleFinishedRuns } from "@/lib/catalog/process-queue";
+import { reconcileStore, runCatalogUpkeep } from "@/lib/catalog/reconcile";
+import { runSetupResetCleanupPass } from "@/lib/catalog/start-from-scratch";
+import { beginBackgroundJob, finishBackgroundJob, renewBackgroundJob } from "@/lib/db/background-jobs";
+import { getCatalogQueueDepth } from "@/lib/db/catalog-queue";
+import { claimScheduledJob } from "@/lib/db/scheduled-jobs";
+import { getSizingRun, updateSizingRun } from "@/lib/db/sizing-runs";
+import { getStoreConnectionById } from "@/lib/db/store-connections";
+import { settleBackgroundWork } from "@/lib/runtime/background-work";
+import { claimAndAdvanceSizingRun } from "@/lib/sizing/jobs";
+import { jobKey, type Job } from "./kinds";
+import { STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS } from "./schedule";
+
+/** How long a machine that stopped reporting keeps its job. Several heartbeats, so a slow database
+ *  does not cost a healthy machine its job. */
+const LEASE_SECONDS = 180;
+const HEARTBEAT_MS = 30_000;
+/** A job that just failed is not started again for this long. */
+const FAILURE_COOLDOWN_SECONDS = 60;
+
+export type JobOutcome = "done" | "not-ours";
+
+/**
+ * Runs one background job on the machine Render started for it: reports for work, keeps the job's
+ * lease alive, and returns only once everything the job set going has ended, because the machine is
+ * shut down right after.
+ *
+ * `token` is the claim the web server made. A machine whose claim has gone to another one does nothing.
+ */
+export async function runBackgroundJob(job: Job, token: string): Promise<JobOutcome> {
+  const key = jobKey(job);
+  const attempt = await beginBackgroundJob(key, token, LEASE_SECONDS);
+  if (attempt === 0) {
+    console.warn(`[jobs] ${key}: no longer this machine's to run`);
+    return "not-ours";
+  }
+
+  const startedAt = Date.now();
+  console.log(`[jobs] ${key}: attempt ${attempt} began`);
+  const heartbeat = setInterval(() => {
+    void renewBackgroundJob(key, token, LEASE_SECONDS).then((lease) => {
+      if (lease === "lost") console.error(`[jobs] ${key}: lost its lease while running`);
+    });
+  }, HEARTBEAT_MS);
+
+  let failed = false;
+  try {
+    await perform(job, attempt > 1);
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    await settleBackgroundWork();
+    clearInterval(heartbeat);
+    await finishBackgroundJob(key, token, failed ? FAILURE_COOLDOWN_SECONDS : 0);
+    console.log(`[jobs] ${key}: ${failed ? "failed" : "finished"} after ${Math.round((Date.now() - startedAt) / 1000)} s`);
+  }
+  return "done";
+}
+
+/** `restarted`: an earlier machine held this same claim and died, so what it left marked as being
+ *  worked on is this one's to pick up. */
+async function perform(job: Job, restarted: boolean): Promise<void> {
+  switch (job.kind) {
+    case "publish":
+      return publishQueue();
+    case "setup":
+      return advanceSetup(job.subject, restarted);
+    case "columns":
+      return discoverColumns(job.subject);
+    case "backfill":
+      return backfillStore(job.subject);
+    case "sync":
+      return syncStore(job.subject);
+    case "reset":
+      return cleanUpResets();
+    case "repair":
+      if (await claimScheduledJob(MIRROR_REPAIR_JOB, MIRROR_REPAIR_LEASE_SECONDS)) await runMirrorRepairPass();
+      return;
+    case "upkeep":
+      if (await claimScheduledJob(UPKEEP_JOB, UPKEEP_SECONDS)) await runCatalogUpkeep();
+      return;
+  }
+}
+
+/** Stays up this long with an empty queue: a store's walk feeds it in bursts, and starting a machine
+ *  for each would cost more than waiting. */
+const PUBLISH_LINGER_MS = 60_000;
+const PUBLISH_POLL_MS = 5_000;
+/** Then it ends between batches and the next check starts a fresh machine, well inside the run's own
+ *  time limit. */
+const PUBLISH_MAX_MS = 3 * 60 * 60 * 1000;
+
+async function publishQueue(): Promise<void> {
+  const until = Date.now() + PUBLISH_MAX_MS;
+  let lastWork = Date.now();
+  while (Date.now() < until) {
+    if ((await getCatalogQueueDepth()) > 0) {
+      const { claimed, indexed, failed, remaining } = await drainCatalogQueue();
+      if (claimed > 0) console.log(`[jobs] publish: indexed ${indexed}, failed ${failed}, ${remaining} remaining`);
+      // Work another machine was holding when it died comes back by itself within minutes, so a queue
+      // that is not empty is waited for.
+      lastWork = Date.now();
+      if (claimed > 0) continue;
+    } else {
+      await settleFinishedRuns();
+      if (Date.now() - lastWork >= PUBLISH_LINGER_MS) return;
+    }
+    await sleep(PUBLISH_POLL_MS);
+  }
+}
+
+/** Takes a run as far as it goes without the merchant: a scan continues straight into sorting its
+ *  brands, and a publish ends once its products are queued. */
+async function advanceSetup(runId: string, restarted: boolean): Promise<void> {
+  if (restarted) await returnInterruptedRun(runId);
+  for (;;) {
+    const run = await getSizingRun(runId);
+    if (!run || run.status !== "pending") return;
+    const { outcome } = await claimAndAdvanceSizingRun(run);
+    if (outcome !== "advanced") return;
+  }
+}
+
+async function returnInterruptedRun(runId: string): Promise<void> {
+  const run = await getSizingRun(runId);
+  if (run?.status !== "running") return;
+  if (run.stage === "publish" && run.kind === "setup") {
+    // A total means every product was queued before the machine died: the run is waiting for the
+    // publish job, and starting over would queue the whole catalog a second time.
+    const connection = await getStoreConnectionById(run.connectionId);
+    if (!connection || connection.catalogSyncTotal > 0) return;
+  }
+  await updateSizingRun(runId, { status: "pending", phase: null, phaseDone: null, phaseTotal: null });
+}
+
+/** Courtesy pause between pages, as every other walk of a merchant's store takes. */
+const COLUMN_PAGE_PAUSE_MS = 250;
+
+async function discoverColumns(connectionId: string): Promise<void> {
+  for (;;) {
+    const connection = await getStoreConnectionById(connectionId);
+    if (connection?.cmsColumnDiscoveryStatus !== "running") return;
+    const { outcome } = await runCmsColumnDiscoveryStep(connection);
+    if (outcome !== "advanced") return;
+    await sleep(COLUMN_PAGE_PAUSE_MS);
+  }
+}
+
+async function backfillStore(connectionId: string): Promise<void> {
+  const connection = await getStoreConnectionById(connectionId);
+  // `indexing` without a total is a walk that never finished: this machine's predecessor's.
+  const interrupted = connection?.catalogSyncStatus === "indexing" && connection.catalogSyncTotal === 0;
+  if (!connection || (connection.catalogSyncStatus !== "pending" && !interrupted)) return;
+  const onlyCategoryIds = connection.catalogPendingCategoryIds.length ? connection.catalogPendingCategoryIds : undefined;
+  const { enqueued } = await startCatalogBackfill(connection, { onlyCategoryIds });
+  console.log(`[jobs] backfill: queued ${enqueued} product(s) for ${connectionId}`);
+}
+
+async function syncStore(connectionId: string): Promise<void> {
+  const connection = await getStoreConnectionById(connectionId);
+  if (!connection || connection.status !== "connected") return;
+  if (!(await claimScheduledJob(`${STORE_SYNC_JOB}:${connectionId}`, STORE_SYNC_SECONDS))) return;
+  const result = await reconcileStore(connection);
+  if (result) console.log(`[jobs] sync: ${JSON.stringify(result)}`);
+}
+
+async function cleanUpResets(): Promise<void> {
+  for (;;) {
+    const passes = await runSetupResetCleanupPass();
+    if (passes.length === 0 || passes.some((pass) => pass.outcome === "busy")) return;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

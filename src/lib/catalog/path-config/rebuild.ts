@@ -15,6 +15,7 @@ import { PERSONA_TAXONOMY_VERSION } from "@/modules/store/mapping/persona-taxono
 import { createPathConfigBuilder, pathConfigFingerprint, type BuildPathConfigOptions } from "./build";
 import type { PersonaPathConfig } from "./types";
 import { renderPathConfig } from "./render";
+import { trackBackgroundWork } from "@/lib/runtime/background-work";
 
 export interface RebuildResult {
   connectionId: string;
@@ -105,7 +106,7 @@ export function rebuildPersonaPathConfig(connectionId: string): Promise<RebuildR
 
 /** Fire-and-forget variant for request paths that must not wait on a catalog walk. */
 export function scheduleRebuildPersonaPathConfig(connectionId: string): void {
-  void rebuildPersonaPathConfig(connectionId);
+  trackBackgroundWork(rebuildPersonaPathConfig(connectionId));
 }
 
 const SOON_MS = 30_000;
