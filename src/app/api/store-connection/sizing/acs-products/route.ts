@@ -58,6 +58,7 @@ export async function GET(request: Request) {
     const listing = authoritative
       ? await listAcsStageFiveProducts(connection.id, {
           ...baseOptions,
+          cursor: params.get("cursor") ?? undefined,
           publishedAt: run?.publishedAt ?? null,
           brandType,
           brandTypes,

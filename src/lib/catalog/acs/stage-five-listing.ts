@@ -201,6 +201,8 @@ export async function listAcsStageFiveProducts(
   options: StageFiveFilters & {
     offset: number;
     limit: number;
+    /** The previous page's `nextCursor`; used instead of `offset` when it is known. */
+    cursor?: string;
     publishedAt: string | null;
     brandType?: Extract<BrandType, "global" | "private" | "none">;
     brandTypes?: ReadonlyMap<string, BrandType>;
@@ -215,7 +217,14 @@ export async function listAcsStageFiveProducts(
     // wrote, shown as updating until the worker's repair pass has checked them against ACS.
     const refreshing = mirrored.completeAt === null;
     if (refreshing) void mirror.requestMirrorRepair(connectionId);
-    return { rows: mirrored.rows, total: mirrored.total, counts: mirrored.counts, builtAt: Date.now(), refreshing };
+    return {
+      rows: mirrored.rows,
+      total: mirrored.total,
+      counts: mirrored.counts,
+      nextCursor: mirrored.nextCursor,
+      builtAt: Date.now(),
+      refreshing,
+    };
   }
 
   const result = await listings.get(connectionId, {
@@ -258,6 +267,4 @@ export async function listAcsStageFiveProducts(
  *  still answers instantly from it, and refreshes. */
 export function clearAcsStageFiveCache(connectionId: string): void {
   listings.invalidate(connectionId);
-  // The mirror's remembered per-type counts describe the same catalog.
-  void import("./mirror").then((mirror) => mirror.forgetMirrorCounts(connectionId));
 }

@@ -105,7 +105,8 @@ describe("readMirrorPage", () => {
           ],
         };
       }
-      return { data: [{ record: stored, availability: "OUT_OF_STOCK" }], count: 41 };
+      const row = { acs_id: `${STORE}_1`, primary_id: `${STORE}_1`, product_type: "PRIMARY" };
+      return { data: [{ ...row, record: stored, availability: "OUT_OF_STOCK" }], count: 41 };
     };
 
     const page = await readMirrorPage(STORE, {
@@ -118,17 +119,19 @@ describe("readMirrorPage", () => {
     });
 
     expect(page).toMatchObject({
-      total: 41,
+      // The last page: its 26th row overall, whatever the estimate says.
+      total: 26,
       counts: { primary: 3, variant: 2, inStock: 3, outOfStock: 2, otherAvailability: 0 },
     });
     expect(page?.rows[0]).toMatchObject({ id: `${STORE}_1`, availability: "OUT_OF_STOCK", brandType: "global" });
     expect(opsOf("acs_catalog_mirror", "eq")).toEqual(
       expect.arrayContaining([["eq", "connection_id", STORE], ["eq", "product_type", "PRIMARY"]]),
     );
-    expect(opsOf("acs_catalog_mirror", "in")).toEqual([["in", "brand_key", ["tom_tailor"]]]);
-    expect(opsOf("acs_catalog_mirror", "ilike")).toEqual([["ilike", "haystack", "%tee\\_50\\%%"]]);
+    // Once for the page, once for its total.
+    expect(opsOf("acs_catalog_mirror", "eq").filter((op) => op[1] === "brand_key")).toEqual(Array(2).fill(["eq", "brand_key", "tom_tailor"]));
+    expect(opsOf("acs_catalog_mirror", "ilike")).toEqual(Array(2).fill(["ilike", "haystack", "%tee\\_50\\%%"]));
     expect(opsOf("acs_catalog_mirror", "order").map((op) => op[1])).toEqual(["primary_id", "product_type", "acs_id"]);
-    expect(opsOf("acs_catalog_mirror", "range")).toEqual([["range", 25, 49]]);
+    expect(opsOf("acs_catalog_mirror", "range")).toEqual([["range", 25, 50]]);
   });
 
   it("falls back (null) when the mirror tables do not exist yet", async () => {
@@ -486,32 +489,119 @@ describe("Step 5 page totals", () => {
     expect(opsOf("acs_catalog_mirror", "select").every(([, , options]) => options === undefined)).toBe(true);
   });
 
+  // With few matches the database reads the whole store to find them; with none it need not look.
+  it("answers a filter the totals say matches nothing without reading a row", async () => {
+    answer = (call) => (call.table === "acs_catalog_mirror_state" ? trusted : { data: countRows });
+
+    const page = await readMirrorPage(STORE, { offset: 0, limit: 25, type: "VARIANT", availability: "OUT_OF_STOCK" });
+
+    expect(page).toMatchObject({ rows: [], total: 0, counts: { primary: 54, variant: 400 }, nextCursor: null });
+    expect(calls.some((call) => call.table === "acs_catalog_mirror")).toBe(false);
+  });
+
   it("estimates the total of a search instead of counting every match", async () => {
     answer = (call) => {
       if (call.table === "acs_catalog_mirror_state") return trusted;
       if (call.table === "rpc:acs_catalog_mirror_counts") return { data: countRows };
-      return { data: [], count: 1200 };
+      return { data: Array.from({ length: 26 }, () => ({ record: {} })), count: 1200 };
     };
 
     const page = await readMirrorPage(STORE, { offset: 0, limit: 25, query: "dress" });
 
     expect(page?.total).toBe(1200);
-    expect(opsOf("acs_catalog_mirror", "select")).toEqual([["select", "record, availability", { count: "estimated" }]]);
+    expect(opsOf("acs_catalog_mirror", "select").map(([, , options]) => options)).toEqual([undefined, { count: "estimated", head: true }]);
+  });
+});
+
+// An offset makes the database read every row before the page: page 20,000 took longer than it may.
+describe("Step 5 page cursors", () => {
+  const rows = [1, 2, 3].map((n) => ({
+    acs_id: `${STORE}_gid://shopify/Product/${n}`,
+    primary_id: `${STORE}_gid://shopify/Product/${n}`,
+    product_type: "PRIMARY",
+    availability: "IN_STOCK",
+    record: { id: `${n}` },
+  }));
+
+  beforeEach(() => {
+    answer = (call) => {
+      if (call.table === "acs_catalog_mirror_state") return { data: { complete_at: new Date().toISOString() } };
+      if (call.table === "rpc:acs_catalog_mirror_counts") return { data: [{ product_type: "PRIMARY", availability: "IN_STOCK", total: 9 }] };
+      return { data: rows, count: 5 };
+    };
   });
 
-  it("reads the per-type counts once a minute per store, and never keeps a failed read", async () => {
-    let fail = true;
+  it("starts the next page right after the last row shown, without an offset", async () => {
+    const first = await readMirrorPage(STORE, { offset: 0, limit: 2 });
+    calls.length = 0;
+    await readMirrorPage(STORE, { offset: 2, limit: 2, cursor: first!.nextCursor! });
+
+    const last = rows[1].acs_id;
+    expect(opsOf("acs_catalog_mirror", "gte")).toEqual([["gte", "primary_id", last]]);
+    expect(opsOf("acs_catalog_mirror", "or")).toEqual([
+      ["or", `primary_id.gt."${last}",and(primary_id.eq."${last}",product_type.gt."PRIMARY"),and(primary_id.eq."${last}",product_type.eq."PRIMARY",acs_id.gt."${last}")`],
+    ]);
+    expect(opsOf("acs_catalog_mirror", "range")).toEqual([]);
+  });
+
+  it("keeps a search's total whole on every page", async () => {
+    const first = await readMirrorPage(STORE, { offset: 0, limit: 2, query: "dress" });
+    calls.length = 0;
+    const second = await readMirrorPage(STORE, { offset: 2, limit: 2, query: "dress", cursor: first!.nextCursor! });
+
+    expect(second?.total).toBe(5);
+    const count = calls.find((call) => call.ops.some((op) => op[0] === "select" && op[2]));
+    expect(count?.ops.some((op) => op[0] === "or" || op[0] === "gte")).toBe(false);
+  });
+
+  // The planner guessed 2,902 for a search matching 3,434: Next stopped at the guess.
+  it("never lets a low estimate hide the pages after it, and ends on the real total", async () => {
+    const shown = await readMirrorPage(STORE, { offset: 100, limit: 2, query: "dress" });
+    expect(shown).toMatchObject({ total: 103, nextCursor: expect.any(String) });
+    expect(shown?.rows).toHaveLength(2);
+    expect(await readMirrorPage(STORE, { offset: 100, limit: 3, query: "dress" })).toMatchObject({ total: 103, nextCursor: null });
+  });
+
+  it("has no next page after a short one, and reads a cursor it did not write by offset", async () => {
+    expect((await readMirrorPage(STORE, { offset: 0, limit: 25 }))?.nextCursor).toBeNull();
+    for (const cursor of ["nonsense", Buffer.from('["a",1,"b"]').toString("base64url")]) {
+      calls.length = 0;
+      await readMirrorPage(STORE, { offset: 50, limit: 25, cursor });
+      expect(opsOf("acs_catalog_mirror", "range")).toEqual([["range", 50, 75]]);
+    }
+  });
+
+  it("cannot be used to add a filter of its own", async () => {
+    const cursor = Buffer.from(JSON.stringify(['x"),connection_id.neq.("', "PRIMARY", "a\\b"])).toString("base64url");
+    await readMirrorPage(STORE, { offset: 2, limit: 2, cursor });
+    const [[, filter]] = opsOf("acs_catalog_mirror", "or") as Array<[string, string]>;
+    expect(filter.startsWith('primary_id.gt."x\\"),connection_id.neq.(\\"",')).toBe(true);
+    expect(filter).toContain('acs_id.gt."a\\\\b"');
+    expect(opsOf("acs_catalog_mirror", "eq")).toContainEqual(["eq", "connection_id", STORE]);
+  });
+});
+
+describe("a slow mirror write", () => {
+  const sizes = () => (opsOf("acs_catalog_mirror", "upsert") as Array<[string, unknown[]]>).map(([, rows]) => rows.length);
+  const many = (count: number) => Array.from({ length: count }, (_, index) => product(String(index)));
+  const timeout = { error: { code: "57014", message: "statement timeout" } };
+
+  it("is tried again in halves, and keeps the mirror trusted when they land", async () => {
+    let first = true;
     answer = (call) => {
-      if (call.table === "acs_catalog_mirror_state") return trusted;
-      if (call.table === "rpc:acs_catalog_mirror_counts") return fail ? { error: { message: "timeout" } } : { data: countRows };
-      return { data: [] };
+      if (call.table !== "acs_catalog_mirror" || !first) return { error: null };
+      first = false;
+      return timeout;
     };
+    await mirrorImported(many(600));
+    expect(sizes()).toEqual([500, 250, 250, 100]);
+    expect(opsOf("acs_catalog_mirror_state", "upsert")).toHaveLength(0);
+  });
 
-    await readMirrorPage(STORE, { offset: 0, limit: 25 });
-    fail = false;
-    await readMirrorPage(STORE, { offset: 0, limit: 25 });
-    await readMirrorPage(STORE, { offset: 25, limit: 25 });
-
-    expect(calls.filter((call) => call.table === "rpc:acs_catalog_mirror_counts")).toHaveLength(2);
+  it("gives up, and untrusts the mirror once, when even small pieces time out", async () => {
+    answer = (call) => (call.table === "acs_catalog_mirror" ? timeout : { error: null });
+    await mirrorImported(many(400));
+    expect(sizes()).toEqual([400, 200, 100, 50]);
+    expect(opsOf("acs_catalog_mirror_state", "upsert")).toHaveLength(1);
   });
 });

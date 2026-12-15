@@ -241,6 +241,9 @@ export function StageFiveAcsTable({
   const [pageSize, setPageSize] = React.useState<(typeof STAGE_FIVE_PAGE_SIZES)[number]>(25);
   const [preview, setPreview] = React.useState<AcsStageFiveRow | null>(null);
   const requestController = React.useRef<AbortController | null>(null);
+  /** Where each page seen so far starts, by its request. Going by offset instead makes the database
+   *  read every row before the page, which a large store's later pages cannot afford. */
+  const cursors = React.useRef(new Map<string, string>());
 
   const load = React.useCallback(async () => {
     requestController.current?.abort();
@@ -261,21 +264,27 @@ export function StageFiveAcsTable({
     setShowingRequested(cached !== null);
     setLoading(true);
     setError(null);
+    const request = (wanted: URLSearchParams, signal?: AbortSignal) => {
+      const cursor = cursors.current.get(String(wanted));
+      return source.products(cursor ? new URLSearchParams([...wanted, ["cursor", cursor]]) : wanted, signal);
+    };
 
     try {
-      const body = await source.products(params, controller.signal);
+      const body = await request(params, controller.signal);
       if (requestController.current !== controller) return;
       setResponse(body);
       setShowingRequested(true);
       writeCached(cacheKey, body);
+      const nextParams = new URLSearchParams(params);
+      nextParams.set("offset", String(page * pageSize));
+      if (body.nextCursor) cursors.current.set(String(nextParams), body.nextCursor);
+      else cursors.current.delete(String(nextParams));
       // Read the next page ahead, into the cache only, so Next paints at once. Skipped while the
       // server is still rebuilding, since that page would be replaced moments later anyway.
       if (!body.refreshing && page * pageSize < body.total) {
-        const nextParams = new URLSearchParams(params);
-        nextParams.set("offset", String(page * pageSize));
         const nextKey = `${cacheScope}:${refreshKey ?? "draft"}:products:${nextParams}`;
         if (!readCached(nextKey)) {
-          void source.products(nextParams)
+          void request(nextParams)
             .then((next) => writeCached(nextKey, next))
             .catch(() => undefined);
         }

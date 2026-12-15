@@ -8,7 +8,6 @@ import {
   type StageFiveRecord,
 } from "./stage-five-record";
 import type { BrandType } from "@/lib/db/sizing-coverage";
-import { createShortLivedCache } from "@/lib/cache/short-lived";
 
 /**
  * The per-store copy of what this app wrote to ACS (`acs_catalog_mirror`).
@@ -193,6 +192,29 @@ export async function listMirrorsToRepair(limits: { untrusted: number; aged: num
   return aged.error ? [] : ids(aged.data);
 }
 
+const MIN_WRITE_CHUNK = 50;
+
+/**
+ * Writes rows in chunks. A chunk that hits the statement timeout is written again as two halves: the
+ * first attempt left what it read in memory, so a half that follows is far quicker, and one slow
+ * moment does not cost the store its trusted mirror. Returns the error that could not be got past.
+ */
+async function upsertRows(
+  db: Db,
+  rows: ReturnType<typeof toMirrorRow>[],
+  chunk = WRITE_CHUNK,
+): Promise<{ code?: string; message?: string } | null> {
+  for (let i = 0; i < rows.length; i += chunk) {
+    const part = rows.slice(i, i + chunk);
+    const { error } = await db.from(MIRROR).upsert(part, { onConflict: "connection_id,acs_id" });
+    if (!error) continue;
+    if (error.code !== STATEMENT_TIMEOUT || part.length <= MIN_WRITE_CHUNK) return error;
+    const failed = await upsertRows(db, part, Math.ceil(part.length / 2));
+    if (failed) return failed;
+  }
+  return null;
+}
+
 /** After a successful ACS import: the documents it wrote, as ACS now holds them. */
 export async function mirrorImported(products: readonly AcsProduct[]): Promise<void> {
   const db = await database();
@@ -203,14 +225,10 @@ export async function mirrorImported(products: readonly AcsProduct[]): Promise<v
     return connectionId ? [toMirrorRow(product, connectionId, writtenAt)] : [];
   });
   try {
-    for (let i = 0; i < rows.length; i += WRITE_CHUNK) {
-      const chunk = rows.slice(i, i + WRITE_CHUNK);
-      const { error } = await db.from(MIRROR).upsert(chunk, { onConflict: "connection_id,acs_id" });
-      if (error) {
-        report("mirrorImported", error);
-        if (!missingTable(error)) await markIncomplete(db, chunk.map((row) => row.connection_id));
-        return;
-      }
+    const error = await upsertRows(db, rows);
+    if (error) {
+      report("mirrorImported", error);
+      if (!missingTable(error)) await markIncomplete(db, rows.map((row) => row.connection_id));
     }
   } catch (error) {
     console.warn("[acs/mirror mirrorImported]", error instanceof Error ? error.message : error);
@@ -348,12 +366,10 @@ export function createMirrorReconciler(connectionId: string, walkStartedAt: numb
         const rows = products
           .filter((product) => !skip.has(product.id))
           .map((product) => toMirrorRow(product, connectionId, writtenAt));
-        for (let i = 0; i < rows.length; i += WRITE_CHUNK) {
-          const { error } = await db.from(MIRROR).upsert(rows.slice(i, i + WRITE_CHUNK), { onConflict: "connection_id,acs_id" });
-          if (error) {
-            report("reconcile upsert", error);
-            return fail();
-          }
+        const error = await upsertRows(db, rows);
+        if (error) {
+          report("reconcile upsert", error);
+          return fail();
         }
         return true;
       } catch (error) {
@@ -408,23 +424,58 @@ export interface MirrorPage extends AcsStageFiveListing {
   completeAt: number | null;
 }
 
+/** Documents per type and availability, kept by the mirror's triggers as rows are written. */
+interface CountRow {
+  product_type: string;
+  availability: string;
+  total: number | string;
+}
+
 interface MirrorRowRead {
+  acs_id: string;
+  primary_id: string;
+  product_type: string;
   record: StageFiveRecord["row"];
   availability: string;
 }
+
+type PagePosition = Pick<MirrorRowRead, "primary_id" | "product_type" | "acs_id">;
+
+/** Where a page ended, as the opaque text the browser hands back for the next one. */
+function toCursor(row: PagePosition): string {
+  return Buffer.from(JSON.stringify([row.primary_id, row.product_type, row.acs_id])).toString("base64url");
+}
+
+/** Null for anything `toCursor` did not write; the page is then read by its offset. */
+function fromCursor(cursor: string | undefined): PagePosition | null {
+  if (!cursor) return null;
+  try {
+    const parts: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    if (!Array.isArray(parts) || parts.length !== 3 || !parts.every((part) => typeof part === "string")) return null;
+    return { primary_id: parts[0], product_type: parts[1], acs_id: parts[2] };
+  } catch {
+    return null;
+  }
+}
+
+/** A value inside a PostgREST `or` filter, where commas, dots and brackets otherwise mean something. */
+const quoted = (value: string) => `"${value.replace(/["\\]/g, (char) => `\\${char}`)}"`;
 
 /**
  * One Stage 5 page from the mirror, or null when the mirror is not trusted for this store (never
  * reconciled, a write failed since, or the tables do not exist) and the caller must read ACS.
  * Throws `MirrorReadError` when the database could not answer, which is no reason to read ACS.
  *
- * Same ordering as the ACS walk: each parent, then its variants.
+ * Same ordering as the ACS walk: each parent, then its variants. `cursor` (the `nextCursor` of the
+ * page before) starts right after that page, so page 20,000 costs what page 1 does; an offset reads
+ * and throws away every row before it, and is only for a page asked for without one.
  */
 export async function readMirrorPage(
   connectionId: string,
   options: StageFiveFilters & {
     offset: number;
     limit: number;
+    cursor?: string;
     brandType?: Extract<BrandType, "global" | "private" | "none">;
     brandTypes?: ReadonlyMap<string, BrandType>;
   },
@@ -433,66 +484,82 @@ export async function readMirrorPage(
   const db = await database();
   if (!db) return null;
   try {
-    const { data: state, error: stateError } = await db
-      .from(STATE)
-      .select("complete_at")
-      .eq("connection_id", connectionId)
-      .maybeSingle();
-    if (stateError) {
-      if (missingTable(stateError)) return null;
-      throw new MirrorReadError("read a store's state", stateError);
+    const [{ data: state, error: stateError }, { data: totals, error: totalsError }] = await Promise.all([
+      db.from(STATE).select("complete_at").eq("connection_id", connectionId).maybeSingle(),
+      db.rpc("acs_catalog_mirror_counts", { p_connection_id: connectionId }),
+    ]);
+    const failed = stateError ?? totalsError;
+    if (failed) {
+      if (missingTable(failed)) return null;
+      throw new MirrorReadError("read a store's state", failed);
     }
     const stateCompleteAt = (state as { complete_at: string | null } | null)?.complete_at ?? null;
     if (!stateCompleteAt && !read.allowUntrusted) return null;
     const completeAt = stateCompleteAt ? Date.parse(stateCompleteAt) : null;
-    const exactCount = Boolean(options.query?.trim()) || Boolean(options.brandType);
+    const stored = (totals ?? []) as CountRow[];
+    const counts = summarize(stored);
+    const query = options.query?.trim().toLowerCase();
+    // What the type and stock filters match is known without reading a row; search and brand only
+    // narrow it further.
+    const matching = stored
+      .filter((row) => (!options.type || row.product_type === options.type) && (!options.availability || row.availability === options.availability))
+      .reduce((sum, row) => sum + (Number(row.total) || 0), 0);
+    const empty = { rows: [], total: 0, counts, completeAt, nextCursor: null };
+    if (matching === 0) return empty;
+    const brandKeys = !options.brandType
+      ? null
+      : options.brandType === "none"
+        ? [""]
+        : [...(options.brandTypes ?? new Map())].filter(([, type]) => type === options.brandType).map(([key]) => key);
+    if (brandKeys?.length === 0) return empty;
 
-    let page = db
-      .from(MIRROR)
+    const filtered = (columns: string, count?: { count: "estimated"; head: true }) => {
+      let rows = db.from(MIRROR).select(columns, count).eq("connection_id", connectionId);
+      if (options.type) rows = rows.eq("product_type", options.type);
+      if (options.availability) rows = rows.eq("availability", options.availability);
+      if (brandKeys) rows = brandKeys.length === 1 ? rows.eq("brand_key", brandKeys[0]) : rows.in("brand_key", brandKeys);
+      if (query) rows = rows.ilike("haystack", `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`);
+      return rows;
+    };
+
+    let page = filtered("acs_id, primary_id, product_type, record, availability");
+    const after = fromCursor(options.cursor);
+    if (after) {
+      const [primary, type, id] = [quoted(after.primary_id), quoted(after.product_type), quoted(after.acs_id)];
+      page = page
+        // Where the index starts reading; the line below then drops what the last page showed.
+        .gte("primary_id", after.primary_id)
+        .or(
+          `primary_id.gt.${primary},and(primary_id.eq.${primary},product_type.gt.${type}),` +
+            `and(primary_id.eq.${primary},product_type.eq.${type},acs_id.gt.${id})`,
+        );
+    }
+    const ordered = page
+      .order("primary_id", { ascending: true })
+      .order("product_type", { ascending: true })
+      .order("acs_id", { ascending: true });
+
+    const [{ data, error }, narrowed] = await Promise.all([
+      // One row more than shown, which says for certain whether there is a next page.
+      after ? ordered.limit(options.limit + 1) : ordered.range(options.offset, options.offset + options.limit),
       // A search can match a large share of the store ("dress": 128,000 rows); counting them exactly
       // took 6.6 s. The estimate is exact for small results and the planner's figure for large ones.
-      .select("record, availability", exactCount ? { count: "estimated" } : undefined)
-      .eq("connection_id", connectionId);
-    if (options.type) page = page.eq("product_type", options.type);
-    if (options.availability) page = page.eq("availability", options.availability);
-    if (options.brandType === "none") {
-      page = page.eq("brand_key", "");
-    } else if (options.brandType) {
-      const keys = [...(options.brandTypes ?? new Map())]
-        .filter(([, type]) => type === options.brandType)
-        .map(([key]) => key);
-      if (keys.length === 0) return { rows: [], total: 0, counts: await counts(db, connectionId), completeAt };
-      page = page.in("brand_key", keys);
-    }
-    const query = options.query?.trim().toLowerCase();
-    if (query) page = page.ilike("haystack", `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`);
-
-    const [{ data, count, error }, raw] = await Promise.all([
-      page
-        .order("primary_id", { ascending: true })
-        .order("product_type", { ascending: true })
-        .order("acs_id", { ascending: true })
-        .range(options.offset, options.offset + options.limit - 1),
-      countRows(db, connectionId),
+      query || brandKeys ? filtered("acs_id", { count: "estimated", head: true }) : null,
     ]);
-    if (error) {
-      if (missingTable(error)) return null;
-      throw new MirrorReadError("read a page", error);
+    const unread = error ?? narrowed?.error;
+    if (unread) {
+      if (missingTable(unread)) return null;
+      throw new MirrorReadError("read a page", unread);
     }
-    const totals = summarize(raw ?? []);
-    // A page filtered only by type and availability takes its total from the per-type counts it
-    // reads anyway; counting every matching row again (half a million for a large store) cost
-    // about 1.5 s per page. Search and brand filters still need the exact count.
-    const total = exactCount
-      ? (count ?? 0)
-      : raw
-        ? raw
-            .filter((r) => (!options.type || r.product_type === options.type) && (!options.availability || r.availability === options.availability))
-            .reduce((sum, r) => sum + (Number(r.total) || 0), 0)
-        : await exactTotal(db, connectionId, options);
+    const fetched = (data ?? []) as unknown as MirrorRowRead[];
+    const found = fetched.slice(0, options.limit);
+    const more = fetched.length > found.length;
+    const seen = options.offset + found.length;
+    // An estimate below what the pages themselves show would end them early, so it gives way to them.
+    const total = !narrowed ? matching : more ? Math.max(narrowed.count ?? 0, seen + 1) : found.length > 0 ? seen : (narrowed.count ?? 0);
 
     // Availability is read from its column: an out-of-stock patch updates only that.
-    const rows = ((data ?? []) as MirrorRowRead[]).map((row) =>
+    const rows = found.map((row) =>
       withBrandType(
         {
           row: { ...row.record, availability: row.availability as StageFiveRecord["row"]["availability"] },
@@ -502,7 +569,13 @@ export async function readMirrorPage(
         options.brandTypes,
       ),
     );
-    return { rows, total, counts: totals, completeAt };
+    return {
+      rows,
+      total,
+      counts,
+      completeAt,
+      nextCursor: more ? toCursor(found[found.length - 1]) : null,
+    };
   } catch (error) {
     throw error instanceof MirrorReadError ? error : new MirrorReadError("read a page", error);
   }
@@ -710,54 +783,6 @@ export async function listImagelessMirrorIds(connectionId: string): Promise<stri
     console.warn("[acs/mirror listImagelessMirrorIds]", error instanceof Error ? error.message : error);
     return null;
   }
-}
-
-interface CountRow {
-  product_type: string;
-  availability: string;
-  total: number | string;
-}
-
-/**
- * Per-type counts change only when a publish, patch or delete writes the mirror, but Step 5 reads
- * them on every page: counting a large store's 534,000 index entries took up to 3 s from disk each
- * time. A minute of staleness in the summary chips is the trade.
- */
-const COUNTS_TTL_MS = 60_000;
-const countCache = createShortLivedCache<CountRow[]>({ ttlMs: COUNTS_TTL_MS, maxEntries: 1_000 });
-
-/** Drops a store's remembered counts, so the next page reads them fresh. */
-export function forgetMirrorCounts(connectionId: string): void {
-  countCache.forget(connectionId);
-}
-
-/** The store's rows per type and availability, or null when the count could not be read. */
-async function countRows(db: Db, connectionId: string): Promise<CountRow[] | null> {
-  try {
-    // Thrown, not returned, on failure: the cache never remembers a failed read.
-    return await countCache.get(connectionId, async () => {
-      const { data, error } = await db.rpc("acs_catalog_mirror_counts", { p_connection_id: connectionId });
-      if (error) throw error;
-      return (data ?? []) as CountRow[];
-    });
-  } catch (error) {
-    report("counts", error as { code?: string; message?: string });
-    return null;
-  }
-}
-
-/** The exact number of rows a type/availability filter matches, for when the per-type counts failed. */
-async function exactTotal(db: Db, connectionId: string, options: StageFiveFilters): Promise<number> {
-  let query = db.from(MIRROR).select("acs_id", { count: "exact", head: true }).eq("connection_id", connectionId);
-  if (options.type) query = query.eq("product_type", options.type);
-  if (options.availability) query = query.eq("availability", options.availability);
-  const { count, error } = await query;
-  if (error) report("exact total", error);
-  return count ?? 0;
-}
-
-async function counts(db: Db, connectionId: string): Promise<AcsStageFiveListing["counts"]> {
-  return summarize((await countRows(db, connectionId)) ?? []);
 }
 
 function summarize(rows: readonly CountRow[]): AcsStageFiveListing["counts"] {

@@ -469,6 +469,8 @@ export interface AcsStageFiveResponse {
   total: number;
   pageSize: number;
   offset: number;
+  /** Hand back as `cursor` for the next page, which is then read from where this one ended. */
+  nextCursor?: string | null;
   /** Present in preview mode: PRIMARY records contained in this final ACS-record page. */
   pageProductCount?: number;
   counts: {

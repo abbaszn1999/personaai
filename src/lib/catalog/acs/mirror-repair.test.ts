@@ -29,7 +29,6 @@ vi.mock("./mirror", () => ({
   listMirrorsToRepair: () => listMirrorsToRepair(),
   readMirrorPage: () => readMirrorPage(),
   requestMirrorRepair: () => requestMirrorRepair(),
-  forgetMirrorCounts: () => undefined,
   createMirrorReconciler: (id: string) => ({
     add: async (products: AcsProduct[]) => {
       if (failing.has(id)) return false;

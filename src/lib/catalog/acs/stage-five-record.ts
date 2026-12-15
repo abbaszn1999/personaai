@@ -32,6 +32,8 @@ export interface AcsStageFiveRow {
 export interface AcsStageFiveListing {
   rows: AcsStageFiveRow[];
   total: number;
+  /** Asks for the page after this one; null when there is none, absent when pages go by offset. */
+  nextCursor?: string | null;
   counts: {
     primary: number;
     variant: number;

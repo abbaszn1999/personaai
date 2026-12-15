@@ -115,6 +115,7 @@ describe("retireStaleAcsProducts", () => {
   it("does not trust the mirror when writing a page of it failed", async () => {
     vi.spyOn(mirror, "listStaleMirrorIds").mockResolvedValue(null);
     vi.spyOn(client, "listProducts").mockResolvedValue({ products: [product({ id: `${CONNECTION_ID}_new`, availability: "IN_STOCK" })] });
+    vi.spyOn(client, "markOutOfStock").mockResolvedValue(undefined);
     const { finish } = fakeReconciler(false);
 
     await retireStaleAcsProducts(CONNECTION_ID, "run-2");
