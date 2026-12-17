@@ -21,11 +21,14 @@ vi.mock("@/lib/db/workspaces", () => ({
 
 import { POST } from "./route";
 
+let claims = 0;
+
 function ask(from: { email?: string; address?: string; store?: string } = {}): Promise<Response> {
   return POST(
     new NextRequest("http://localhost/api/embed/shopper/request-code", {
       method: "POST",
-      headers: { "true-client-ip": from.address ?? "203.0.113.1", "x-forwarded-for": "198.51.100.7" },
+      // As a script would: someone new in every request, by its own account.
+      headers: { "true-client-ip": from.address ?? "203.0.113.1", "x-forwarded-for": `198.51.100.${(claims += 1) % 256}` },
       body: JSON.stringify({ embedToken: from.store ?? "store-1", email: from.email ?? "a@example.com" }),
     }),
   );

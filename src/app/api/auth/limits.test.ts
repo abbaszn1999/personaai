@@ -45,13 +45,14 @@ const ROUTES: Route[] = [
 ];
 
 let redis: FakeRedis;
+let claims = 0;
 
 function request(from: { email?: string; address?: string } = {}): NextRequest {
   const body = { email: from.email ?? "a@example.com", password: "long enough", newPassword: "long enough", code: "123456" };
   return new NextRequest("http://localhost/api/auth", {
     method: "POST",
-    // The first hop is Cloudflare's, the same for everyone.
-    headers: { "true-client-ip": from.address ?? "203.0.113.1", "x-forwarded-for": "198.51.100.7" },
+    // As a script would: someone new in every request, by its own account.
+    headers: { "true-client-ip": from.address ?? "203.0.113.1", "x-forwarded-for": `198.51.${(claims += 1) >> 8}.${claims % 256}` },
     body: JSON.stringify(body),
   });
 }
@@ -90,7 +91,7 @@ describe.each(ROUTES)("POST /api/auth/$name", ({ post, answer, perAddress }) => 
     const before = databaseCalls();
     expect((await post(request({ email: "one-more@example.com" }))).status).toBe(429);
     expect(databaseCalls()).toBe(before);
-    // Someone else, whose request came through the same Cloudflare address, is not held back.
+    // Someone at another address is not held back.
     expect((await post(request({ email: "elsewhere@example.com", address: "203.0.113.2" }))).status).toBe(answer);
   });
 

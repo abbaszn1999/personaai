@@ -1,9 +1,10 @@
 /**
  * The caller's own internet address, or null.
  *
- * Render sits behind Cloudflare, whose first `x-forwarded-for` hop is not the shopper: counting by it
- * would put strangers together. The shopper's address is in the headers Cloudflare sets; the others are
- * only there for running without it.
+ * Read from the headers Cloudflare sets in front of Render, which a caller cannot make up: it overwrites a
+ * `true-client-ip` sent along and refuses a request that brings its own `cf-connecting-ip`. The first hop of
+ * `x-forwarded-for` is whatever the caller claims, so a script could be someone new on every request. The last
+ * two are only there for running without Cloudflare.
  */
 export function callerAddress(headers: Headers): string | null {
   return (

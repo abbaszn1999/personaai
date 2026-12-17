@@ -37,8 +37,9 @@ Render Key Value instance, `persona-limits`) that all servers share.
 
 Redis holds counters and nothing else. Emails and addresses are hashed first, and every counter expires on
 its own. Losing it only starts the counts again from zero, so the free plan, which may restart at any time,
-is enough. Its eviction policy is `volatile-ttl`: if it ever fills up, the one-minute counters make room
-before the hour-long sign-in ones.
+is enough: its 25 MB holds about 240,000 counters, its 50 connections are one per server, and a count takes
+about half a millisecond. Its eviction policy is `volatile-ttl`: if it ever fills up, the one-minute counters
+make room before the hour-long sign-in ones.
 
 ## When Redis is down
 
@@ -61,8 +62,8 @@ Set `REDIS_URL` on `personaai` to the internal address of `persona-limits` and d
 
 - `src/lib/rate-limit/shared-counts.ts`: the connection, the time limit and the fallback.
 - `src/lib/rate-limit/attempts.ts`: "at most N attempts in this long", for sign-in.
-- `src/lib/rate-limit/caller-address.ts`: the caller's real address. On Render the first
-  `x-forwarded-for` hop is not the caller.
+- `src/lib/rate-limit/caller-address.ts`: the caller's address, from the headers Cloudflare sets in front of
+  Render. The first `x-forwarded-for` hop can be made up by the caller, which would dodge every limit per address.
 - `src/lib/embed/rate-limiter.ts`: the widget's limits.
 
 Every check must be awaited. A forgotten `await` is a promise, which reads as "allowed", and neither the type
