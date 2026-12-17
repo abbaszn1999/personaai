@@ -1,39 +1,19 @@
-/**
- * In-memory limiters guarding the shopper login-code flow against abuse — per (workspace,
- * email) so one inbox can't be spammed, and per IP so one client can't cycle through many
- * emails to spam an entire merchant's shopper base. Same in-memory/per-process pattern as
- * src/lib/embed/rate-limiter.ts and src/lib/catalog/rate-limiter.ts; a multi-instance deploy
- * would under-count slightly across processes, which only ever makes the limit *stricter*,
- * never a security hole.
- */
-interface Counter {
-  count: number;
-  windowStart: number;
-}
+import { allowAttempt } from "@/lib/rate-limit/attempts";
 
-const WINDOW_MS = 60 * 60 * 1000; // 1 hour
-const MAX_PER_EMAIL = 5; // 5 codes/hour to the same inbox
-const MAX_PER_IP = 20; // 20 codes/hour total from one client
+const HOUR_MS = 60 * 60 * 1000;
 
-const byEmailKey = new Map<string, Counter>();
-const byIp = new Map<string, Counter>();
+/** So one inbox can't be flooded. */
+const PER_EMAIL = { max: 5, windowMs: HOUR_MS };
 
-function checkAndIncrement(map: Map<string, Counter>, key: string, max: number): boolean {
-  const now = Date.now();
-  const existing = map.get(key);
-  if (!existing || now - existing.windowStart > WINDOW_MS) {
-    map.set(key, { count: 1, windowStart: now });
-    return true;
-  }
-  if (existing.count >= max) return false;
-  existing.count += 1;
-  return true;
-}
+/** So one client can't go through a merchant's whole customer list. Generous, because a mall's Wi-Fi or
+ *  a mobile network puts many shoppers behind one address. */
+const PER_ADDRESS = { max: 100, windowMs: HOUR_MS };
 
-/** Returns true if a new login code may be sent. Checks (and increments) both limiters —
- *  callers should only actually send the email once this returns true. */
-export function allowLoginCodeRequest(workspaceId: string, email: string, ip: string): boolean {
-  const emailOk = checkAndIncrement(byEmailKey, `${workspaceId}:${email.toLowerCase()}`, MAX_PER_EMAIL);
-  const ipOk = checkAndIncrement(byIp, ip, MAX_PER_IP);
-  return emailOk && ipOk;
+/** True when a login code may be emailed. Counts the attempt, so only ask when about to send one.
+ *  Always await it: an unawaited call is a promise, which reads as "allowed". */
+export function allowLoginCodeRequest(workspaceId: string, email: string, address: string): Promise<boolean> {
+  return allowAttempt(
+    [`shopper-code-email:${workspaceId}:${email.toLowerCase()}`, PER_EMAIL],
+    [`shopper-code-address:${workspaceId}:${address}`, PER_ADDRESS],
+  );
 }

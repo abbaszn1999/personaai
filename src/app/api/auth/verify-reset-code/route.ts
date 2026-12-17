@@ -10,7 +10,7 @@ export async function POST(req: NextRequest) {
     if (!email || !code) {
       return Response.json({ error: "Email and code are required" }, { status: 400 });
     }
-    if (!allowAuthAttempt([`reset-check:${clientIp(req)}`, AUTH_LIMITS.codeCheckPerIp])) {
+    if (!(await allowAuthAttempt([`reset-check:${clientIp(req)}`, AUTH_LIMITS.codeCheckPerIp]))) {
       return tooManyAttempts();
     }
 

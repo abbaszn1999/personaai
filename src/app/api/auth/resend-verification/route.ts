@@ -13,10 +13,10 @@ export async function POST(req: NextRequest) {
       return Response.json({ error: "Email is required" }, { status: 400 });
     }
     if (
-      !allowAuthAttempt(
+      !(await allowAuthAttempt(
         [`code-send:${clientIp(req)}`, AUTH_LIMITS.codeSendPerIp],
         [`verify-send:${String(email).toLowerCase()}`, AUTH_LIMITS.codeSendPerEmail],
-      )
+      ))
     ) {
       return tooManyAttempts();
     }

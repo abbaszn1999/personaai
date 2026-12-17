@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
     }
     const problem = passwordProblem(password);
     if (problem) return Response.json({ error: problem }, { status: 400 });
-    if (!allowAuthAttempt([`register:${clientIp(req)}`, AUTH_LIMITS.registerPerIp])) {
+    if (!(await allowAuthAttempt([`register:${clientIp(req)}`, AUTH_LIMITS.registerPerIp]))) {
       return tooManyAttempts();
     }
 

@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { resolveEmbedRequest } from "@/lib/embed/resolve";
 import { embedJson, embedOptions } from "@/lib/embed/cors";
 import { recordCartEvent } from "@/lib/db/cart-events";
+import { callerAddress } from "@/lib/rate-limit/caller-address";
 import { hashVisitorSignal } from "@/lib/utils/internal-auth";
 import { parseAttribution } from "@/lib/agents/attribution";
 import type { TurnAttribution } from "@/modules/commerce/types";
@@ -68,14 +69,8 @@ export async function POST(req: NextRequest) {
     const platformItemId = typeof body.platformItemId === "string" && body.platformItemId.trim()
       ? body.platformItemId.trim()
       : null;
-    // Render sits behind Cloudflare, whose first `x-forwarded-for` hop is not the shopper; the
-    // hash must equal the IP WooCommerce stores on the order or the sale can't be matched.
-    const ip =
-      req.headers.get("true-client-ip")?.trim() ||
-      req.headers.get("cf-connecting-ip")?.trim() ||
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      req.headers.get("x-real-ip")?.trim() ||
-      "";
+    // The hash must equal the IP WooCommerce stores on the order or the sale can't be matched.
+    const ip = callerAddress(req.headers);
     const ua = req.headers.get("user-agent")?.trim() || "";
     // Hashing needs INTERNAL_JOB_SECRET. Without it the add is still logged for analytics,
     // it just can't be matched to a WooCommerce order.

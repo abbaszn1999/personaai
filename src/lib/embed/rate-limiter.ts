@@ -1,26 +1,41 @@
-import { createClient } from "redis";
+import { addSharedCounts } from "@/lib/rate-limit/shared-counts";
 
 /**
- * Token buckets for the public `/api/embed/*` routes, in two layers:
+ * Request limits for the public `/api/embed/*` routes, in two layers:
  *
- * - per client (the signed-in shopper's session, or the caller's IP before sign-in), so one
- *   browser — or one script holding a scraped embed token — cannot hammer a store;
+ * - per caller (the signed-in shopper's session, or the internet address when the request carries no
+ *   session), so one browser — or one script holding a scraped embed token — cannot hammer a store;
  * - per store (embed token), a ceiling high enough for real traffic that still caps what any number
- *   of clients can cost the merchant in a minute.
+ *   of callers can cost the merchant in a minute.
+ *
+ * An address is not a person: a mall's Wi-Fi or a mobile network puts many shoppers behind one, and
+ * heartbeats, cart adds and sales events are all sent without a session. Addresses therefore get a
+ * larger budget than a shopper does.
  *
  * Kinds are budgeted separately. Telemetry (the 15-second heartbeat, analytics events) used to share
  * one 20-requests-a-minute budget per store with chat and try-on, so a handful of shoppers merely
  * having the widget open locked every one of them out of the paid features.
  *
- * With `REDIS_URL` set (a Render Key Value instance) the counts are shared by every instance, so
- * scaling out does not multiply the limits; without it, or while it is unreachable, each process
- * keeps its own buckets. The hard limit on spend is the merchant's wallet either way.
+ * Counted across all servers through Redis, or per server while Redis gives no answer (see
+ * `rate-limit/shared-counts.ts`). The hard limit on spend is the merchant's wallet either way.
  */
 export type EmbedRequestKind = "paid" | "standard" | "telemetry" | "auth";
+
+export interface EmbedCaller {
+  key: string;
+  /** Known only by internet address, which many shoppers can share. */
+  byAddress: boolean;
+}
 
 interface BucketLimit {
   burst: number;
   perMinute: number;
+}
+
+interface Budget {
+  shopper: BucketLimit;
+  address: BucketLimit;
+  store: BucketLimit;
 }
 
 function envNumber(name: string, fallback: number): number {
@@ -28,18 +43,39 @@ function envNumber(name: string, fallback: number): number {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
-function limits(): Record<EmbedRequestKind, { client: BucketLimit; store: BucketLimit }> {
-  const storePaid = envNumber("EMBED_STORE_PAID_PER_MINUTE", 6_000);
-  return {
-    // Chat turns, image generation, live try-on tokens.
-    paid: { client: { burst: 20, perMinute: 30 }, store: { burst: Math.ceil(storePaid / 2), perMinute: storePaid } },
+function budgetFor(kind: EmbedRequestKind): Budget {
+  switch (kind) {
+    // Chat turns, image generation, live try-on tokens. Refused without a session anyway.
+    case "paid": {
+      const perMinute = envNumber("EMBED_STORE_PAID_PER_MINUTE", 6_000);
+      return {
+        shopper: { burst: 20, perMinute: 30 },
+        address: { burst: 60, perMinute: 120 },
+        store: { burst: Math.ceil(perMinute / 2), perMinute },
+      };
+    }
     // Cart writes, profile reads and edits.
-    standard: { client: { burst: 60, perMinute: 120 }, store: { burst: 5_000, perMinute: 15_000 } },
-    // Heartbeats and analytics events.
-    telemetry: { client: { burst: 30, perMinute: 60 }, store: { burst: 20_000, perMinute: 80_000 } },
-    // Shopper sign-in (which has its own per-email and per-IP limits on top).
-    auth: { client: { burst: 10, perMinute: 20 }, store: { burst: 1_000, perMinute: 3_000 } },
-  };
+    case "standard":
+      return {
+        shopper: { burst: 60, perMinute: 120 },
+        address: { burst: 240, perMinute: 480 },
+        store: { burst: 5_000, perMinute: 15_000 },
+      };
+    // Heartbeats and analytics events. An open widget alone sends 4 a minute.
+    case "telemetry":
+      return {
+        shopper: { burst: 30, perMinute: 60 },
+        address: { burst: 300, perMinute: 600 },
+        store: { burst: 20_000, perMinute: 80_000 },
+      };
+    // Shopper sign-in (which has its own per-email and per-address limits on top).
+    case "auth":
+      return {
+        shopper: { burst: 10, perMinute: 20 },
+        address: { burst: 40, perMinute: 80 },
+        store: { burst: 1_000, perMinute: 3_000 },
+      };
+  }
 }
 
 interface Bucket {
@@ -55,7 +91,7 @@ function buckets(): Map<string, Bucket> {
 
 const MAX_TRACKED_BUCKETS = 100_000;
 
-function take(key: string, limit: BucketLimit, cost: number): boolean {
+function takeHere(key: string, limit: BucketLimit, cost: number): boolean {
   const all = buckets();
   const now = Date.now();
   let bucket = all.get(key);
@@ -76,65 +112,24 @@ function take(key: string, limit: BucketLimit, cost: number): boolean {
   return true;
 }
 
-type SharedClient = ReturnType<typeof createClient>;
-
-let shared: Promise<SharedClient | null> | null = null;
-let sharedRetryAt = 0;
-const SHARED_RETRY_MS = 30_000;
-
-function sharedStore(): Promise<SharedClient | null> | null {
-  const url = process.env.REDIS_URL;
-  if (!url || Date.now() < sharedRetryAt) return null;
-  shared ??= (async () => {
-    const client = createClient({
-      url,
-      socket: { connectTimeout: 2_000, reconnectStrategy: (retries) => Math.min(retries * 200, 5_000) },
-    });
-    client.on("error", (error: unknown) => {
-      console.warn("[embed rate-limiter] shared store error:", error instanceof Error ? error.message : error);
-    });
-    await client.connect();
-    return client;
-  })().catch((error: unknown) => {
-    console.warn("[embed rate-limiter] shared store unavailable, limiting per instance:", error instanceof Error ? error.message : error);
-    shared = null;
-    sharedRetryAt = Date.now() + SHARED_RETRY_MS;
-    return null;
-  });
-  return shared;
+async function take(key: string, limit: BucketLimit, cost: number): Promise<boolean> {
+  const totals = await addSharedCounts([{ key: `embed:${key}`, windowMs: 60_000, cost }]);
+  return totals ? totals[0]! <= limit.perMinute : takeHere(key, limit, cost);
 }
 
-/** One-minute windows shared by every instance. Coarser than a token bucket, which is fine for a
- *  ceiling: it only has to stop a store or a client far outside normal use. */
-async function takeShared(client: SharedClient, key: string, limit: BucketLimit, cost: number): Promise<boolean> {
-  const window = Math.floor(Date.now() / 60_000);
-  const windowKey = `persona:rl:${key}:${window}`;
-  const count = await client.incrBy(windowKey, cost);
-  if (count === cost) await client.expire(windowKey, 120);
-  return count <= limit.perMinute;
-}
-
-/** True when the request may proceed. `clientKey` identifies the caller within the store. */
+/** True when the request may proceed. `caller` is who sent it, within the store. */
 export async function allowEmbedRequest(
   embedToken: string,
-  options: { kind?: EmbedRequestKind; clientKey?: string; cost?: number } = {},
+  options: { kind?: EmbedRequestKind; caller?: EmbedCaller; cost?: number } = {},
 ): Promise<boolean> {
   const kind = options.kind ?? "standard";
   const cost = options.cost ?? 1;
-  const budget = limits()[kind];
-  const clientKey = `${kind}:${embedToken}:${options.clientKey ?? "anonymous"}`;
-  const storeKey = `${kind}:${embedToken}`;
+  const caller = options.caller ?? { key: "anonymous", byAddress: true };
+  const budget = budgetFor(kind);
 
-  const client = await sharedStore();
-  if (client?.isReady) {
-    try {
-      if (!(await takeShared(client, clientKey, budget.client, cost))) return false;
-      return await takeShared(client, storeKey, budget.store, cost);
-    } catch (error) {
-      console.warn("[embed rate-limiter] shared check failed, limiting per instance:", error instanceof Error ? error.message : error);
-    }
+  // The caller first: what one caller is refused must not use up the store's ceiling.
+  if (!(await take(`${kind}:${embedToken}:${caller.key}`, caller.byAddress ? budget.address : budget.shopper, cost))) {
+    return false;
   }
-
-  if (!take(clientKey, budget.client, cost)) return false;
-  return take(storeKey, budget.store, cost);
+  return take(`${kind}:${embedToken}`, budget.store, cost);
 }

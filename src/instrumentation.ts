@@ -13,6 +13,9 @@ export async function register(): Promise<void> {
   const { installProcessGuards } = await import("@/lib/runtime/process-guards");
   installProcessGuards();
 
+  const { connectSharedCounts } = await import("@/lib/rate-limit/shared-counts");
+  connectSharedCounts();
+
   const { isCatalogWorkerEnabled, startCatalogWorker } = await import("@/lib/catalog/worker");
   if (!isCatalogWorkerEnabled()) return;
 

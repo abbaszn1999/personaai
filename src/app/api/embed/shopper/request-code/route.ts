@@ -6,6 +6,7 @@ import {
   createShopperLoginCode,
   getLatestShopperLoginCode,
 } from "@/lib/db/shopper-accounts";
+import { callerAddress } from "@/lib/rate-limit/caller-address";
 import { allowLoginCodeRequest } from "@/lib/shopper-auth/rate-limit";
 import { generateLoginCode, hashToken } from "@/lib/shopper-auth/tokens";
 import { sendShopperLoginCode } from "@/lib/shopper-auth/email";
@@ -41,14 +42,13 @@ export async function POST(req: NextRequest) {
       return embedJson({ error: "Enter a valid email address." }, { status: 400 });
     }
 
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-    if (!allowLoginCodeRequest(workspace.workspaceId, email, ip)) {
-      return embedJson({ error: "Too many code requests — please try again later." }, { status: 429 });
-    }
-
     const latest = await getLatestShopperLoginCode(workspace.workspaceId, email);
     if (latest && Date.now() - new Date(latest.createdAt).getTime() < RESEND_COOLDOWN_MS) {
       return embedJson({ error: "Please wait a moment before requesting another code." }, { status: 429 });
+    }
+    // After the wait above, so that tapping again too soon does not use up one of the codes allowed an hour.
+    if (!(await allowLoginCodeRequest(workspace.workspaceId, email, callerAddress(req.headers) ?? "unknown"))) {
+      return embedJson({ error: "Too many code requests — please try again later." }, { status: 429 });
     }
 
     const code = generateLoginCode();

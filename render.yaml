@@ -133,9 +133,11 @@ services:
       - key: NODE_VERSION
         value: "22"
 
+  # The rate-limit counters all web servers share (see Documentation/RATE_LIMITS.md). Nothing in it has to
+  # survive a restart, and the app counts without it while it is down.
   - type: keyvalue
     name: persona-limits
     region: frankfurt
-    plan: starter
-    maxmemoryPolicy: allkeys-lru
+    plan: free
+    maxmemoryPolicy: volatile-ttl
     ipAllowList: []

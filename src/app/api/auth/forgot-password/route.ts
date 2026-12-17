@@ -13,10 +13,10 @@ export async function POST(req: NextRequest) {
     }
     // Counted whether or not the address exists, so the limit itself reveals nothing.
     if (
-      !allowAuthAttempt(
+      !(await allowAuthAttempt(
         [`code-send:${clientIp(req)}`, AUTH_LIMITS.codeSendPerIp],
         [`reset-send:${String(email).toLowerCase()}`, AUTH_LIMITS.codeSendPerEmail],
-      )
+      ))
     ) {
       return tooManyAttempts();
     }

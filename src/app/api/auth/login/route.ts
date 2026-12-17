@@ -17,10 +17,10 @@ export async function POST(req: NextRequest) {
       return Response.json({ error: "Email and password are required" }, { status: 400 });
     }
     if (
-      !allowAuthAttempt(
-        [`login:${clientIp(req)}`, AUTH_LIMITS.loginPerIp],
-        [`login:${String(email).toLowerCase()}`, AUTH_LIMITS.loginPerEmail],
-      )
+      !(await allowAuthAttempt(
+        [`login-address:${clientIp(req)}`, AUTH_LIMITS.loginPerIp],
+        [`login-email:${String(email).toLowerCase()}`, AUTH_LIMITS.loginPerEmail],
+      ))
     ) {
       return tooManyAttempts();
     }

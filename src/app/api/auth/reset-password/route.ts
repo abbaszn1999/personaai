@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
     }
     const problem = passwordProblem(newPassword);
     if (problem) return Response.json({ error: problem }, { status: 400 });
-    if (!allowAuthAttempt([`reset-check:${clientIp(req)}`, AUTH_LIMITS.codeCheckPerIp])) {
+    if (!(await allowAuthAttempt([`reset-check:${clientIp(req)}`, AUTH_LIMITS.codeCheckPerIp]))) {
       return tooManyAttempts();
     }
 

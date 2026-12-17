@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
 import { getWorkspaceByEmbedToken, type EmbedWorkspaceResolution } from "@/lib/db/workspaces";
-import { allowEmbedRequest, type EmbedRequestKind } from "@/lib/embed/rate-limiter";
+import { allowEmbedRequest, type EmbedCaller, type EmbedRequestKind } from "@/lib/embed/rate-limiter";
 import { embedJson } from "@/lib/embed/cors";
+import { callerAddress } from "@/lib/rate-limit/caller-address";
 import { extractBearerToken, resolveShopperSession, type ResolvedShopperSession } from "@/lib/shopper-auth/session";
 
-function clientKeyFor(req: Request | undefined): string {
-  if (!req) return "anonymous";
+function callerOf(req: Request | undefined): EmbedCaller | undefined {
+  if (!req) return undefined;
   const bearer = extractBearerToken(req);
-  if (bearer) return `s:${createHash("sha256").update(bearer).digest("hex").slice(0, 32)}`;
-  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return `ip:${forwarded || req.headers.get("x-real-ip")?.trim() || "unknown"}`;
+  if (bearer) return { key: `s:${createHash("sha256").update(bearer).digest("hex").slice(0, 32)}`, byAddress: false };
+  return { key: `ip:${callerAddress(req.headers) ?? "unknown"}`, byAddress: true };
 }
 
 /**
@@ -32,7 +32,7 @@ export async function resolveEmbedRequest(
   }
 
   const kind = options.kind ?? "standard";
-  if (!(await allowEmbedRequest(embedToken, { kind, clientKey: clientKeyFor(options.req) }))) {
+  if (!(await allowEmbedRequest(embedToken, { kind, caller: callerOf(options.req) }))) {
     return { error: embedJson({ error: "Too many requests — please slow down." }, { status: 429 }) };
   }
 
