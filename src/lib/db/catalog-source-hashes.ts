@@ -3,6 +3,7 @@ import { db } from "@/lib/supabase/server";
 const TABLE = "catalog_source_hashes";
 const READ_PAGE = 1_000;
 const WRITE_CHUNK = 500;
+const ID_CHUNK = 200;
 
 /**
  * What each of a store's products looked like when it was last written to ACS, as
@@ -28,6 +29,29 @@ export async function loadSourceHashes(connectionId: string): Promise<Map<string
     for (const row of rows) hashes.set(row.external_id, row.content_hash);
     if (rows.length < READ_PAGE) return hashes;
   }
+}
+
+/** The same for a few products, by id. */
+export async function loadSourceHashesOf(
+  connectionId: string,
+  externalIds: readonly string[],
+): Promise<Map<string, string> | null> {
+  const hashes = new Map<string, string>();
+  for (let i = 0; i < externalIds.length; i += ID_CHUNK) {
+    const { data, error } = await db
+      .from(TABLE)
+      .select("external_id, content_hash")
+      .eq("connection_id", connectionId)
+      .in("external_id", externalIds.slice(i, i + ID_CHUNK));
+    if (error) {
+      console.error("[db/catalog-source-hashes loadSourceHashesOf]", error);
+      return null;
+    }
+    for (const row of (data ?? []) as Array<{ external_id: string; content_hash: string }>) {
+      hashes.set(row.external_id, row.content_hash);
+    }
+  }
+  return hashes;
 }
 
 /** Records what a successful import just wrote. A failure only costs one redundant import later. */

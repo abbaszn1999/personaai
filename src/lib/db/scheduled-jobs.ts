@@ -19,6 +19,13 @@ export async function claimScheduledJob(name: string, everySeconds: number): Pro
   return data === true;
 }
 
+/** Makes an hourly job that failed due again in `inSeconds`, instead of a whole period after it began. */
+export async function retryScheduledJobIn(name: string, everySeconds: number, inSeconds: number): Promise<void> {
+  const claimedAt = new Date(Date.now() - (everySeconds - inSeconds) * 1000).toISOString();
+  const { error } = await db.from("scheduled_job_claims").update({ claimed_at: claimedAt }).eq("name", name);
+  if (error) console.error("[db/scheduled-jobs retryScheduledJobIn]", name, error.message ?? error);
+}
+
 /** When each job whose name starts with `prefix` was last claimed, in epoch ms. Null when it cannot be
  *  read, so nothing is taken for overdue because of a database error. */
 export async function lastScheduledClaims(prefix: string): Promise<Map<string, number> | null> {

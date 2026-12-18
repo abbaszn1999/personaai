@@ -11,9 +11,14 @@ const archiveCatalogMessages = vi.fn();
 const getCatalogQueueDepth = vi.fn();
 const getCatalogQueueDepthForConnection = vi.fn();
 const saveSourceHashes = vi.fn();
+const addSyncRechecks = vi.fn();
 
 vi.mock("@/lib/db/catalog-source-hashes", () => ({
   saveSourceHashes: (...args: unknown[]) => saveSourceHashes(...args),
+}));
+
+vi.mock("@/lib/db/catalog-sync-state", () => ({
+  addSyncRechecks: (...args: unknown[]) => addSyncRechecks(...args),
 }));
 
 vi.mock("@/lib/db/catalog-queue", () => ({
@@ -215,6 +220,21 @@ describe("drainCatalogQueue — source hashes", () => {
     // Neither acknowledged nor retired: it stays on the queue and comes back after the visibility timeout.
     expect(ackCatalogMessages.mock.calls.flatMap((call) => call[0] as number[])).not.toContain(1);
     expect(archiveCatalogMessages.mock.calls.flatMap((call) => call[0] as number[])).not.toContain(1);
+  });
+
+  // Nothing of it changes in the store, so the sync would never hear of it again.
+  it("has the next sync look again at a product whose write it gives up on", async () => {
+    const order: string[] = [];
+    addSyncRechecks.mockImplementation(async (products: unknown[]) => void (products.length > 0 && order.push("noted")));
+    archiveCatalogMessages.mockImplementation(async (ids: number[]) => void (ids.length > 0 && order.push("given up")));
+    syncProductsToAcs.mockResolvedValue(false);
+    queueOnce([message(1, "tries-left", 2), message(2, "last-try", 4)]);
+
+    await drainCatalogQueue();
+
+    expect(addSyncRechecks.mock.calls.flatMap((call) => call[0] as unknown[])).toEqual([{ connectionId: CONNECTION_ID, externalId: "last-try" }]);
+    expect(archiveCatalogMessages.mock.calls.flatMap((call) => call[0] as number[])).toEqual([2]);
+    expect(order).toEqual(["noted", "given up"]);
   });
 
   it("remembers nothing when the import failed", async () => {

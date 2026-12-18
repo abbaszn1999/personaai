@@ -83,6 +83,32 @@ export async function loadKnownProductIds(connectionId: string): Promise<Set<str
   return new Set([...hashes.keys(), ...records, ...tracked]);
 }
 
+const ID_CHUNK = 200;
+
+/** The same for a few products, asked about by id instead of reading the whole store's. */
+export async function loadKnownProductIdsAmong(
+  connectionId: string,
+  externalIds: readonly string[],
+): Promise<Set<string> | null> {
+  const known = new Set<string>();
+  for (let i = 0; i < externalIds.length; i += ID_CHUNK) {
+    const ids = externalIds.slice(i, i + ID_CHUNK);
+    const results = await Promise.all([
+      db.from("catalog_source_hashes").select("external_id").eq("connection_id", connectionId).in("external_id", ids),
+      db.from("sizing_product_records").select("external_id").eq("connection_id", connectionId).in("external_id", ids),
+      db.from("sync_new_products").select("external_id").eq("connection_id", connectionId).neq("status", "removed").in("external_id", ids),
+    ]);
+    for (const { data, error } of results) {
+      if (error) {
+        console.error("[sync detect loadKnownProductIdsAmong]", connectionId, error);
+        return null;
+      }
+      for (const row of (data ?? []) as Array<{ external_id: string }>) known.add(row.external_id);
+    }
+  }
+  return known;
+}
+
 async function isKnownProduct(connectionId: string, externalId: string): Promise<boolean | null> {
   const [hash, record] = await Promise.all([
     db.from("catalog_source_hashes").select("external_id").eq("connection_id", connectionId).eq("external_id", externalId).maybeSingle(),
@@ -103,10 +129,16 @@ export interface DetectedProducts {
   heldIds: Set<string>;
 }
 
-/**
- * Queues the products in a walk that ACS has never held. Products without an image are never
- * published, so they are left out here exactly as the scan leaves them out of coverage.
- */
+/** The products ACS has never held. Products without an image are never published, so they are left out
+ *  here exactly as the scan leaves them out of coverage. */
+export function newProductsAmong<T extends { product: RawCatalogProduct }>(
+  entries: readonly T[],
+  known: ReadonlySet<string>,
+): T[] {
+  return entries.filter((entry) => !known.has(entry.product.externalId) && hasProductImage(entry.product));
+}
+
+/** Queues the products in a walk that ACS has never held. */
 export async function detectNewProducts(
   connection: StoreConnectionRow,
   entries: ReadonlyArray<{ product: RawCatalogProduct; sourceCategoryIds: string[] }>,
@@ -117,7 +149,7 @@ export async function detectNewProducts(
   const known = knownIds === undefined ? await loadKnownProductIds(connection.id) : knownIds;
   if (!known) return null;
   const personaConfig = personaConfigFor(connection);
-  const fresh = entries.filter((entry) => !known.has(entry.product.externalId) && hasProductImage(entry.product));
+  const fresh = newProductsAmong(entries, known);
   const recorded = await recordPendingSyncProducts(
     connection.id,
     fresh.map((entry) => syncInputFor(entry.product, entry.sourceCategoryIds, connection, personaConfig)),

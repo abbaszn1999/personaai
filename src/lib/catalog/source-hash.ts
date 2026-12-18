@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { CatalogQueueMessage } from "@/lib/db/catalog-queue";
 import type { RawCatalogProduct } from "./sync-types";
 
 /** Key order must not matter: a product that went through the queue's JSON column comes back with
@@ -65,4 +66,24 @@ export function computeSourceHash(
   configKey: string,
 ): string {
   return sha256({ configKey, product, categories: [...sourceCategoryIds].sort() });
+}
+
+export interface ChangedProduct {
+  message: CatalogQueueMessage;
+  hash: string;
+  /** False when no write of this product is on record: new in the selection, or its write failed. */
+  writtenBefore: boolean;
+}
+
+/** The products that differ from what was last written. All of them when `stored` could not be read. */
+export function changedAmong(
+  messages: readonly CatalogQueueMessage[],
+  stored: ReadonlyMap<string, string> | null,
+  configKey: string,
+): ChangedProduct[] {
+  return messages.flatMap((message) => {
+    const last = stored?.get(message.product.externalId);
+    const hash = computeSourceHash(message.product, message.sourceCategoryIds, configKey);
+    return last === hash ? [] : [{ message, hash, writtenBefore: last !== undefined }];
+  });
 }

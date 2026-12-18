@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getShopifyCollections,
   getShopifyVendors,
+  listShopifyCatalogIdsPage,
   listShopifyCatalogPage,
+  listShopifyCollectionStates,
   listShopifyCollectionTitles,
   mapShopifyWebhookProduct,
   resolveShopifyCartVariantId,
@@ -73,6 +75,16 @@ describe("Shopify Admin GraphQL 2026-07 compatibility", () => {
       throttled: true,
       retryAfterMs: 1000,
     });
+  });
+
+  it.each([
+    { name: "its internal error, sent with a 200", status: 200, body: { errors: [{ message: "Internal error. Looks like something went wrong on our end.", extensions: { code: "INTERNAL_SERVER_ERROR" } }] }, transient: true },
+    { name: "a 502 page", status: 502, body: "<html>Bad gateway</html>", transient: true },
+    { name: "a query it rejects", status: 200, body: { errors: [{ message: "Field 'x' doesn't exist", extensions: { code: "undefinedField" } }] }, transient: false },
+    { name: "a refused token", status: 401, body: { errors: "[API] Invalid API key" }, transient: false },
+  ])("says whether asking again is worth it: $name", async ({ status, body, transient }) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status })));
+    await expect(listShopifyCatalogIdsPage("shop.myshopify.com", "token", {})).rejects.toMatchObject({ name: "ShopifyApiError", transient, throttled: false });
   });
 
   it("loads collection counts in paginated GraphQL responses without per-collection REST calls", async () => {
@@ -228,6 +240,39 @@ describe("Shopify Admin GraphQL 2026-07 compatibility", () => {
     expect(page.products[0]?.variants[0]).toEqual(
       expect.objectContaining({ weight: 0.4, weightUnit: "KILOGRAMS" })
     );
+  });
+});
+
+describe("listShopifyCollectionStates", () => {
+  it("asks 250 collections at a time, and leaves out the ones that are gone", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const ids = (JSON.parse(String(init?.body)).variables as { ids: string[] }).ids;
+      return Response.json({
+        data: {
+          nodes: ids.map((gid, index) => {
+            const id = gid.split("/").pop()!;
+            if (id === "7") return null;
+            return { legacyResourceId: id, updatedAt: `2026-12-${String(10 + (index % 9)).padStart(2, "0")}T08:00:00Z`, ruleSet: index % 2 ? null : { appliedDisjunctively: false }, productsCount: { count: index } };
+          }),
+        },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ids = Array.from({ length: 300 }, (_, index) => String(index));
+
+    const states = await listShopifyCollectionStates("shop.myshopify.com", "token", ids);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).variables as { ids: string[] }).ids).toHaveLength(250);
+    expect(states).toHaveLength(299);
+    expect(states.find((state) => state.id === "7")).toBeUndefined();
+    expect(states[0]).toEqual({ id: "0", updatedAt: "2026-12-10T08:00:00Z", automatic: true, productsCount: 0 });
+    expect(states[1]).toMatchObject({ id: "1", automatic: false, productsCount: 1 });
+  });
+
+  it("fails rather than answer for collections it could not ask about", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ errors: [{ message: "Internal error. Looks like something went wrong on our end." }] })));
+    await expect(listShopifyCollectionStates("shop.myshopify.com", "token", ["1"])).rejects.toThrow("Internal error");
   });
 });
 

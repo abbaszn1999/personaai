@@ -22,7 +22,7 @@ The work waiting to be done is in the database in both modes, so switching loses
 | `store-setup` | Scan, sort brands, match charts, start a publish; also Sync of new products | 3 stores |
 | `store-columns` | Read every product's columns for Stage 1 | 3 stores |
 | `store-backfill` | Queue newly selected categories | 3 stores |
-| `store-sync` | The hourly check of one store | 2 stores |
+| `store-sync` | The hourly check of one store (see `CATALOG_SYNC.md`) | 2 stores |
 | `publish-queue` | Send every store's queued products to Google | 1 |
 | `setup-reset` | Finish Start from scratch | 1 |
 | `mirror-repair` | Correct our copy of the catalogs | 1 |
@@ -39,7 +39,7 @@ after the database is upgraded.
 | A machine dies | Render starts another within seconds and it carries on with the same job |
 | Render gives up on it | The claim runs out within 3 minutes. Publishing, syncs and cleanups start again then; an interrupted scan after 20 minutes |
 | The publish machine dies | Products it was holding return to the queue after 15 minutes |
-| A job fails | It waits 60 seconds before it can start again |
+| A job fails | It waits 60 seconds before it can start again. A store's hourly check that failed is due again 5 minutes later, then 15 |
 | Render refuses or does not answer | Nothing is lost; the next try is 30 seconds later |
 | Workflows has a lasting problem | Remove `BACKGROUND_JOBS` from the web service and redeploy: jobs run in the web servers again |
 

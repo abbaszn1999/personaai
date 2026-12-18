@@ -70,6 +70,8 @@ function pager(overrides: Partial<CatalogPager> = {}): CatalogPager {
     fetchPage: vi.fn(async () => ({ products: [], nextCursor: null })),
     countProducts: vi.fn(async () => ({ total: 0, exact: true })),
     fetchByIds: vi.fn(async () => []),
+    changedSince: () => ({ groups: [], wholeStore: false, fetchIdsPage: async () => ({ ids: [], nextCursor: null }) }),
+    categoriesKey: async () => "",
     fetchIdsPage: vi.fn(async () => ({ ids: [], nextCursor: null })),
     ...overrides,
   };

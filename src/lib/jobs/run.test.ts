@@ -13,7 +13,9 @@ const claimAndAdvanceSizingRun = vi.fn(async () => ({ outcome: "advanced" }));
 const getStoreConnectionById = vi.fn<(id: string) => Promise<Record<string, unknown> | null>>(async () => null);
 const startCatalogBackfill = vi.fn<(...args: unknown[]) => Promise<{ enqueued: number }>>(async () => ({ enqueued: 3 }));
 const claimScheduledJob = vi.fn(async () => true);
-const reconcileStore = vi.fn(async () => null);
+const reconcileStore = vi.fn<() => Promise<Record<string, unknown> | null>>(async () => null);
+const retryScheduledJobIn = vi.fn<(name: string, every: number, inSeconds: number) => Promise<void>>(async () => undefined);
+const loadCatalogSyncState = vi.fn<() => Promise<{ failures: number } | null>>(async () => null);
 const runSetupResetCleanupPass = vi.fn(async () => [] as Array<{ outcome: string }>);
 const runCmsColumnDiscoveryStep = vi.fn(async () => ({ outcome: "finished" }));
 
@@ -34,7 +36,11 @@ vi.mock("@/lib/db/sizing-runs", () => ({
 vi.mock("@/lib/sizing/jobs", () => ({ claimAndAdvanceSizingRun: () => claimAndAdvanceSizingRun() }));
 vi.mock("@/lib/db/store-connections", () => ({ getStoreConnectionById: (id: string) => getStoreConnectionById(id) }));
 vi.mock("@/lib/catalog/enqueue-sync", () => ({ startCatalogBackfill: (...args: unknown[]) => startCatalogBackfill(...args) }));
-vi.mock("@/lib/db/scheduled-jobs", () => ({ claimScheduledJob: () => claimScheduledJob() }));
+vi.mock("@/lib/db/scheduled-jobs", () => ({
+  claimScheduledJob: () => claimScheduledJob(),
+  retryScheduledJobIn: (...args: [string, number, number]) => retryScheduledJobIn(...args),
+}));
+vi.mock("@/lib/db/catalog-sync-state", () => ({ loadCatalogSyncState: () => loadCatalogSyncState() }));
 vi.mock("@/lib/catalog/reconcile", () => ({ reconcileStore: () => reconcileStore(), runCatalogUpkeep: vi.fn() }));
 vi.mock("@/lib/catalog/start-from-scratch", () => ({ runSetupResetCleanupPass: () => runSetupResetCleanupPass() }));
 vi.mock("@/lib/catalog/discover-cms-columns", () => ({ runCmsColumnDiscoveryStep: () => runCmsColumnDiscoveryStep() }));
@@ -166,4 +172,34 @@ it("carries a Start from scratch cleanup on until it is done", async () => {
     .mockResolvedValueOnce([{ outcome: "done" }]);
   await runBackgroundJob({ kind: "reset", subject: "" }, "t");
   expect(runSetupResetCleanupPass).toHaveBeenCalledTimes(3);
+});
+
+describe("a store's hourly sync", () => {
+  const sync = () => runBackgroundJob({ kind: "sync", subject: "s" }, "t");
+  beforeEach(() => {
+    getStoreConnectionById.mockResolvedValue({ id: "s", status: "connected" });
+    reconcileStore.mockReset().mockResolvedValue({ connectionId: "s" });
+  });
+
+  it("leaves the next one to the hour when it went well", async () => {
+    await sync();
+    expect(retryScheduledJobIn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { failures: 1, minutes: 5 },
+    { failures: 2, minutes: 15 },
+  ])("is tried again in $minutes minutes after $failures failure(s) in a row", async ({ failures, minutes }) => {
+    reconcileStore.mockRejectedValue(new Error("Shopify is down"));
+    loadCatalogSyncState.mockResolvedValue({ failures });
+    await expect(sync()).rejects.toThrow("Shopify is down");
+    expect(retryScheduledJobIn).toHaveBeenCalledWith("store-sync:s", 3_600, minutes * 60);
+  });
+
+  it.each([{ state: { failures: 3 } }, { state: null }])("waits for its hour once it keeps failing, or when that is not known", async ({ state }) => {
+    reconcileStore.mockRejectedValue(new Error("Shopify is down"));
+    loadCatalogSyncState.mockResolvedValue(state);
+    await expect(sync()).rejects.toThrow("Shopify is down");
+    expect(retryScheduledJobIn).not.toHaveBeenCalled();
+  });
 });

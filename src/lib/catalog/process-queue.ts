@@ -23,6 +23,7 @@ import { loadSizingResolutionContext } from "@/lib/sizing/product-chart";
 import { sizingForRawProduct } from "./sizing-for-product";
 import { computeSourceHash, sourceConfigKey } from "./source-hash";
 import { saveSourceHashes } from "@/lib/db/catalog-source-hashes";
+import { addSyncRechecks } from "@/lib/db/catalog-sync-state";
 import { retireStaleAcsProducts } from "@/lib/catalog/acs/catalog-reads";
 import { markAllPendingSyncProductsPublished } from "@/lib/db/sync-new-products";
 import { setupResetPending } from "@/lib/catalog/setup-reset-state";
@@ -332,7 +333,7 @@ async function drainOneBatch(): Promise<Omit<DrainResult, "batches">> {
   let failed = 0;
   let orphaned = 0;
   const done: number[] = [];
-  const giveUp: number[] = [];
+  const giveUp: QueuedMessage[] = [];
 
   for (const [connectionId, batch] of byConnection) {
     const outcomes = await processConnectionBatch(connectionId, batch);
@@ -355,7 +356,7 @@ async function drainOneBatch(): Promise<Omit<DrainResult, "batches">> {
         failed += 1;
         // Leave it on the queue to retry after the visibility timeout — unless it has already
         // had its chances, in which case it is retired so the run can finish.
-        if (message.readCount >= MAX_ATTEMPTS) giveUp.push(message.msgId);
+        if (message.readCount >= MAX_ATTEMPTS) giveUp.push(message);
         continue;
       }
 
@@ -365,7 +366,9 @@ async function drainOneBatch(): Promise<Omit<DrainResult, "batches">> {
   }
 
   await ackCatalogMessages(done);
-  await archiveCatalogMessages(giveUp);
+  // The store never reports these as changed, so the next sync has to be told to look at them again.
+  await addSyncRechecks(giveUp.map(({ body }) => ({ connectionId: body.connectionId, externalId: body.product.externalId })));
+  await archiveCatalogMessages(giveUp.map((message) => message.msgId));
 
   return { claimed: messages.length, indexed, failed, remaining: await getCatalogQueueDepth(), orphaned };
 }

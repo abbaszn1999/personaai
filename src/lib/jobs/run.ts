@@ -6,7 +6,8 @@ import { reconcileStore, runCatalogUpkeep } from "@/lib/catalog/reconcile";
 import { runSetupResetCleanupPass } from "@/lib/catalog/start-from-scratch";
 import { beginBackgroundJob, finishBackgroundJob, renewBackgroundJob } from "@/lib/db/background-jobs";
 import { getCatalogQueueDepth } from "@/lib/db/catalog-queue";
-import { claimScheduledJob } from "@/lib/db/scheduled-jobs";
+import { loadCatalogSyncState } from "@/lib/db/catalog-sync-state";
+import { claimScheduledJob, retryScheduledJobIn } from "@/lib/db/scheduled-jobs";
 import { getSizingRun, updateSizingRun } from "@/lib/db/sizing-runs";
 import { getStoreConnectionById } from "@/lib/db/store-connections";
 import { settleBackgroundWork } from "@/lib/runtime/background-work";
@@ -160,12 +161,24 @@ async function backfillStore(connectionId: string): Promise<void> {
   console.log(`[jobs] backfill: queued ${enqueued} product(s) for ${connectionId}`);
 }
 
+/** How soon a failed sync is tried again, the first and the second time in a row. A store that is still
+ *  failing then waits for its next hour like any other. */
+const SYNC_RETRY_SECONDS = [5 * 60, 15 * 60];
+
 async function syncStore(connectionId: string): Promise<void> {
   const connection = await getStoreConnectionById(connectionId);
   if (!connection || connection.status !== "connected") return;
-  if (!(await claimScheduledJob(`${STORE_SYNC_JOB}:${connectionId}`, STORE_SYNC_SECONDS))) return;
-  const result = await reconcileStore(connection);
-  if (result) console.log(`[jobs] sync: ${JSON.stringify(result)}`);
+  const claim = `${STORE_SYNC_JOB}:${connectionId}`;
+  if (!(await claimScheduledJob(claim, STORE_SYNC_SECONDS))) return;
+  try {
+    const result = await reconcileStore(connection);
+    if (result) console.log(`[jobs] sync: ${JSON.stringify(result)}`);
+  } catch (error) {
+    const failures = (await loadCatalogSyncState(connectionId))?.failures ?? 0;
+    const retryIn = SYNC_RETRY_SECONDS[failures - 1];
+    if (retryIn) await retryScheduledJobIn(claim, STORE_SYNC_SECONDS, retryIn);
+    throw error;
+  }
 }
 
 async function cleanUpResets(): Promise<void> {

@@ -1,15 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoreConnectionRow } from "@/lib/db/store-connections";
 import type { RawCatalogProduct } from "./sync-types";
 
 const listWooProductsByIds = vi.fn();
+const listWooCatalogPage = vi.fn();
 const listShopifyProductsByIds = vi.fn();
 const listShopifyCatalogIdsPage = vi.fn();
+const listShopifyCollectionStates = vi.fn();
 
 vi.mock("@/lib/woocommerce/client", () => ({
   countWooCatalogProducts: vi.fn(),
   fetchWooStoreCurrency: vi.fn(async () => "AED"),
-  listWooCatalogPage: vi.fn(),
+  listWooCatalogPage: (...args: unknown[]) => listWooCatalogPage(...args),
   listWooProductsByIds: (...args: unknown[]) => listWooProductsByIds(...args),
   normalizeWordPressUrl: (url: string) => `https://${url}`,
 }));
@@ -18,6 +20,7 @@ vi.mock("@/lib/shopify/client", () => ({
   getShopifyAccessToken: vi.fn(async () => "token"),
   listShopifyCatalogPage: vi.fn(),
   listShopifyCatalogIdsPage: (...args: unknown[]) => listShopifyCatalogIdsPage(...args),
+  listShopifyCollectionStates: (...args: unknown[]) => listShopifyCollectionStates(...args),
   listShopifyProductsByIds: (...args: unknown[]) => listShopifyProductsByIds(...args),
   normalizeShopifyDomain: (url: string) => url,
 }));
@@ -158,3 +161,114 @@ describe("catalog pager fetchIdsPage", () => {
   });
 });
 
+describe("catalog pager changedSince", () => {
+  const SINCE = "2026-12-17T14:25:00.000Z";
+  beforeEach(() => vi.clearAllMocks());
+
+  it("asks Shopify for the whole store's changes in one listing, and says so", async () => {
+    listShopifyCatalogIdsPage.mockResolvedValue({ ids: ["a"], nextCursor: "next" });
+    const listing = (await createCatalogPager(connection("shopify")))!.changedSince(SINCE);
+
+    expect(listing.wholeStore).toBe(true);
+    expect(listing.groups).toHaveLength(1);
+    expect(await listing.fetchIdsPage(listing.groups[0]!, "here")).toEqual({ ids: ["a"], nextCursor: "next" });
+    expect(listShopifyCatalogIdsPage.mock.calls[0]![2]).toEqual({ updatedAfter: SINCE, cursor: "here" });
+  });
+
+  it("asks WooCommerce for the changes in the selection, without reading variations", async () => {
+    listWooCatalogPage.mockResolvedValue({ products: echo(["7"]), hasMore: true });
+    const listing = (await createCatalogPager(connection("wordpress")))!.changedSince(SINCE);
+
+    expect(listing.wholeStore).toBe(false);
+    expect(listing.groups).toEqual([["cat-1"]]);
+    expect(await listing.fetchIdsPage(["cat-1"], null)).toEqual({ ids: ["7"], nextCursor: "2" });
+    expect(listWooCatalogPage.mock.calls[0]![3]).toMatchObject({ categoryIds: ["cat-1"], page: 1, updatedAfter: SINCE, skipVariants: true });
+  });
+});
+
+describe("catalog pager categoriesKey", () => {
+  const ruled = { id: "cat-1", updatedAt: "2026-12-16T10:13:56Z", automatic: true, productsCount: 38 };
+  const byHand = { id: "cat-2", updatedAt: "2026-11-02T08:00:00Z", automatic: false, productsCount: 12 };
+  const both = { ...connection("shopify"), selectedCategoryIds: ["cat-1", "cat-2"] } as StoreConnectionRow;
+  const keyOf = async (...states: object[]) => {
+    listShopifyCollectionStates.mockResolvedValueOnce(states);
+    return (await createCatalogPager(both))!.categoriesKey();
+  };
+  beforeEach(() => vi.clearAllMocks());
+
+  it("asks Shopify about the selected collections only", async () => {
+    await keyOf(ruled, byHand);
+    expect([...listShopifyCollectionStates.mock.calls[0]![2]].sort()).toEqual(["cat-1", "cat-2"]);
+  });
+
+  it("stays the same while nothing about the collections changed, in whatever order Shopify answers", async () => {
+    expect(await keyOf(byHand, ruled)).toBe(await keyOf(ruled, byHand));
+  });
+
+  it.each([
+    ["a collection's rules were edited", { ...ruled, updatedAt: "2026-12-18T09:00:00Z" }, byHand],
+    ["a product was added to one filled by hand", ruled, { ...byHand, productsCount: 13 }],
+    ["one filled by hand was edited", ruled, { ...byHand, updatedAt: "2026-12-18T09:00:00Z" }],
+    ["a collection was deleted", ruled, null],
+  ])("changes when %s", async (_why, first, second) => {
+    expect(await keyOf(...[first, second].filter(Boolean) as object[])).not.toBe(await keyOf(ruled, byHand));
+  });
+
+  // A rule-filled collection's count follows the products, and an edited product reports itself: counting
+  // would read everything each time a product that meets a rule is sold out or comes back.
+  it("does not change with the count of a collection filled by rules", async () => {
+    expect(await keyOf({ ...ruled, productsCount: 37 }, byHand)).toBe(await keyOf(ruled, byHand));
+  });
+
+  it("fails rather than watch nothing when Shopify knows none of the selected collections", async () => {
+    await expect(keyOf()).rejects.toThrow("none of the 2 selected collections");
+  });
+
+  it("has nothing to watch in WooCommerce, where filing a product elsewhere is an edit of the product", async () => {
+    expect(await (await createCatalogPager(connection("wordpress")))!.categoriesKey()).toBe("");
+  });
+});
+
+// Production: one "Internal error" from Shopify ended the sync of 54,000 products after 17 seconds, and the
+// store then waited an hour for the next.
+describe("a store's own hiccups", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    listShopifyCatalogIdsPage.mockReset();
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const internalError = () => Object.assign(new Error("Internal error. Looks like something went wrong on our end."), { status: 200, transient: true });
+  const hiccups = {
+    "Shopify's internal error": internalError,
+    "a 502": () => Object.assign(new Error("Shopify GraphQL request failed (502)"), { status: 502 }),
+    "a dropped connection": () => new TypeError("fetch failed", { cause: Object.assign(new Error("socket"), { code: "ECONNRESET" }) }),
+  };
+
+  it.each(Object.entries(hiccups))("outlasts %s", async (_name, hiccup) => {
+    listShopifyCatalogIdsPage.mockRejectedValueOnce(hiccup()).mockRejectedValueOnce(hiccup()).mockResolvedValue({ ids: ["a"], nextCursor: null });
+    const pager = await createCatalogPager(connection("shopify"));
+    const read = pager!.fetchIdsPage(["cat-1"], null);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(read).resolves.toEqual({ ids: ["a"], nextCursor: null });
+  });
+
+  it("gives up within seconds on a store that is really down", async () => {
+    listShopifyCatalogIdsPage.mockImplementation(async () => {
+      throw internalError();
+    });
+    const pager = await createCatalogPager(connection("shopify"));
+    const settled = expect(pager!.fetchIdsPage(["cat-1"], null)).rejects.toThrow("Internal error");
+    await vi.advanceTimersByTimeAsync(9_000);
+    await settled;
+    expect(listShopifyCatalogIdsPage).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not ask again when the store refuses", async () => {
+    listShopifyCatalogIdsPage.mockRejectedValue(Object.assign(new Error("forbidden"), { status: 403 }));
+    const pager = await createCatalogPager(connection("shopify"));
+    await expect(pager!.fetchIdsPage(["cat-1"], null)).rejects.toThrow("forbidden");
+    expect(listShopifyCatalogIdsPage).toHaveBeenCalledTimes(1);
+  });
+});

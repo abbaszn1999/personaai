@@ -1,11 +1,14 @@
+import { createHash } from "node:crypto";
 import { decodeCredentials } from "@/lib/utils/crypto";
 import {
   countShopifyCollectionProducts,
   getShopifyAccessToken,
   listShopifyCatalogIdsPage,
   listShopifyCatalogPage,
+  listShopifyCollectionStates,
   listShopifyProductsByIds,
   normalizeShopifyDomain,
+  type ShopifyCollectionState,
 } from "@/lib/shopify/client";
 import {
   countWooCatalogProducts,
@@ -15,6 +18,7 @@ import {
   normalizeWordPressUrl,
 } from "@/lib/woocommerce/client";
 import type { StoreConnectionRow } from "@/lib/db/store-connections";
+import { isTransientNetworkError } from "@/lib/runtime/process-guards";
 import { boundMetafieldKeys } from "./acs-mapping";
 import { expandCategorySelection } from "./category-scope";
 import type { RawCatalogProduct } from "./sync-types";
@@ -54,6 +58,17 @@ export interface CatalogPager {
   /** One page of product ids only, same scope and paging as `fetchPage`. For walks that have to
    *  see the whole selection before reading products, without holding every product meanwhile. */
   fetchIdsPage(categoryIds: string[], cursor: string | null): Promise<{ ids: string[]; nextCursor: string | null }>;
+  /** The ids of what the store changed since `since` (ISO), paged the same way. */
+  changedSince(since: string): ChangedListing;
+  /** Differs from the last one whenever a product may have been moved into or out of a selected category
+   *  without the store counting that as a change to the product, so `changedSince` would not list it. */
+  categoriesKey(): Promise<string>;
+}
+
+export interface ChangedListing extends Pick<CatalogPager, "groups" | "fetchIdsPage"> {
+  /** True when the listing covers the whole store, so that products outside the selection come along and
+   *  have to be left out once they are read: Shopify cannot filter one collection by date. */
+  wholeStore: boolean;
 }
 
 export interface PagerOptions {
@@ -99,6 +114,12 @@ const FETCH_BY_IDS_CONCURRENCY = { shopify: 3, woo: 2 } as const;
 const FETCH_BY_IDS_ATTEMPTS = 20;
 const THROTTLE_BACKOFF_BASE_MS = 500;
 const THROTTLE_MAX_DELAY_MS = 20_000;
+/** A store's own hiccup (a 502, Shopify's "Internal error", a dropped connection) is usually over a moment
+ *  later, and one of them used to end a ten-minute walk. Retried after 1, 2 and 4 seconds; a store that is
+ *  really down fails soon enough for someone waiting at a screen. */
+const HICCUP_ATTEMPTS = 4;
+const HICCUP_BACKOFF_BASE_MS = 1_000;
+const HICCUP_STATUSES: ReadonlySet<unknown> = new Set([500, 502, 503, 504]);
 
 const WOO_CURRENCY_MEMO_MS = 60 * 60_000;
 
@@ -124,17 +145,34 @@ function throttleDelayMs(error: unknown): number | null {
   return typeof retryAfterMs === "number" && retryAfterMs > 0 ? retryAfterMs : 2_000;
 }
 
-async function withThrottleRetry<T>(read: () => Promise<T>): Promise<T> {
-  for (let attempt = 1; ; attempt += 1) {
+function isStoreHiccup(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { transient, status } = error as { transient?: unknown; status?: unknown };
+  return transient === true || HICCUP_STATUSES.has(status) || isTransientNetworkError(error);
+}
+
+async function withStoreRetry<T>(read: () => Promise<T>): Promise<T> {
+  let throttles = 0;
+  let hiccups = 0;
+  for (;;) {
     try {
       return await read();
     } catch (error) {
+      let delay: number;
       const suggested = throttleDelayMs(error);
-      if (suggested === null || attempt >= FETCH_BY_IDS_ATTEMPTS) throw error;
-      const backoff = THROTTLE_BACKOFF_BASE_MS * 2 ** (attempt - 1);
+      if (suggested !== null) {
+        throttles += 1;
+        if (throttles >= FETCH_BY_IDS_ATTEMPTS) throw error;
+        delay = Math.min(Math.max(suggested, THROTTLE_BACKOFF_BASE_MS * 2 ** (throttles - 1)), THROTTLE_MAX_DELAY_MS);
+      } else if (isStoreHiccup(error)) {
+        hiccups += 1;
+        if (hiccups >= HICCUP_ATTEMPTS) throw error;
+        delay = HICCUP_BACKOFF_BASE_MS * 2 ** (hiccups - 1);
+      } else {
+        throw error;
+      }
       // Jitter keeps parallel chunks from all retrying into the same empty bucket at once.
-      const delay = Math.min(Math.max(suggested, backoff), THROTTLE_MAX_DELAY_MS) + Math.random() * 250;
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await new Promise((resolve) => setTimeout(resolve, delay + Math.random() * 250));
     }
   }
 }
@@ -151,7 +189,7 @@ async function fetchByIdsInChunks(
   const workers = Array.from({ length: Math.min(concurrency, chunks.length) }, async () => {
     while (next < chunks.length) {
       const index = next++;
-      results[index] = await withThrottleRetry(() => read(chunks[index]));
+      results[index] = await withStoreRetry(() => read(chunks[index]));
     }
   });
   await Promise.all(workers);
@@ -218,13 +256,23 @@ export async function createCatalogPager(
           discoverCustomFields: options.discoverCustomFields,
         }).then((page) => ({ products: page.products, nextCursor: page.nextCursor })),
       fetchIdsPage: (group, cursor) =>
-        withThrottleRetry(() =>
+        withStoreRetry(() =>
           listShopifyCatalogIdsPage(domain, accessToken, {
             categoryIds: group,
             cursor: cursor ?? undefined,
             updatedAfter: options.updatedAfter,
           })
         ),
+      changedSince: (since) => ({
+        groups: [[]],
+        wholeStore: true,
+        fetchIdsPage: (_group, cursor) =>
+          withStoreRetry(() =>
+            listShopifyCatalogIdsPage(domain, accessToken, { updatedAfter: since, cursor: cursor ?? undefined })
+          ),
+      }),
+      categoriesKey: async () =>
+        shopifyCategoriesKey(categoryIds, await withStoreRetry(() => listShopifyCollectionStates(domain, accessToken, categoryIds))),
       fetchByIds: (externalIds) =>
         fetchByIdsInChunks(externalIds, FETCH_BY_IDS_CONCURRENCY.shopify, (ids) =>
           listShopifyProductsByIds(domain, accessToken, ids, {
@@ -246,6 +294,18 @@ export async function createCatalogPager(
     const currency = connection.storeCurrency ?? (await rememberedWooCurrency(connection.id, () =>
       fetchWooStoreCurrency(siteUrl, username, appPassword)
     ));
+
+    // Woo has no ids-only listing, but skipping the per-product variation reads makes a page cheap.
+    const idsPage = async (group: string[], cursor: string | null, updatedAfter: string | undefined) => {
+      const page = cursor ? Number(cursor) : 1;
+      const result = await withStoreRetry(() =>
+        listWooCatalogPage(siteUrl, username, appPassword, { categoryIds: group, page, updatedAfter, currency, skipVariants: true })
+      );
+      return {
+        ids: result.products.map((product) => product.externalId),
+        nextCursor: result.hasMore ? String(page + 1) : null,
+      };
+    };
 
     return {
       // Filtered as a union, so a parent and all its descendants are one walk returning each
@@ -280,21 +340,14 @@ export async function createCatalogPager(
         });
         return { products: result.products, nextCursor: result.hasMore ? String(page + 1) : null };
       },
-      // Woo has no ids-only listing, but skipping the per-product variation reads makes a page cheap.
-      fetchIdsPage: async (group, cursor) => {
-        const page = cursor ? Number(cursor) : 1;
-        const result = await listWooCatalogPage(siteUrl, username, appPassword, {
-          categoryIds: group,
-          page,
-          updatedAfter: options.updatedAfter,
-          currency,
-          skipVariants: true,
-        });
-        return {
-          ids: result.products.map((product) => product.externalId),
-          nextCursor: result.hasMore ? String(page + 1) : null,
-        };
-      },
+      fetchIdsPage: (group, cursor) => idsPage(group, cursor, options.updatedAfter),
+      changedSince: (since) => ({
+        groups: chunks,
+        wholeStore: false,
+        fetchIdsPage: (group, cursor) => idsPage(group, cursor, since),
+      }),
+      // Filing a product under another category is an edit of the product, which updates its date.
+      categoriesKey: async () => "",
       fetchByIds: (externalIds) =>
         fetchByIdsInChunks(externalIds, FETCH_BY_IDS_CONCURRENCY.woo, (ids) =>
           listWooProductsByIds(siteUrl, username, appPassword, ids, undefined, currency)
@@ -303,6 +356,29 @@ export async function createCatalogPager(
   }
 
   throw new Error(`Catalog indexing isn't available for the "${connection.platform}" platform yet.`);
+}
+
+/**
+ * A collection's products change three ways. Its rules are edited, which updates its date. A product is
+ * edited and now meets other rules, which updates the product's date. Or, in one filled by hand, a product is
+ * added or taken out, which changes the count; the date may not show it.
+ *
+ * Left blind: one product taken out and another put in between two checks. The daily full read is for that.
+ *
+ * Throws when Shopify knows none of them: a key made of nothing but deleted collections would never change, and
+ * the hourly check would stop noticing anything without a word.
+ */
+export function shopifyCategoriesKey(collectionIds: readonly string[], states: readonly ShopifyCollectionState[]): string {
+  const byId = new Map(states.map((state) => [state.id, state]));
+  if (collectionIds.length > 0 && !collectionIds.some((id) => byId.has(id))) {
+    throw new Error(`Shopify knows none of the ${collectionIds.length} selected collections`);
+  }
+  const lines = [...new Set(collectionIds)].sort().map((id) => {
+    const state = byId.get(id);
+    if (!state) return `${id} gone`;
+    return state.automatic ? `${id} ${state.updatedAt}` : `${id} ${state.updatedAt} ${state.productsCount}`;
+  });
+  return createHash("sha256").update(lines.join("\n")).digest("hex");
 }
 
 export function chunk<T>(items: readonly T[], size: number): T[][] {

@@ -19,7 +19,9 @@ export class ShopifyApiError extends Error {
     /** True when this failure was Shopify's cost-based throttling (GraphQL `THROTTLED` or REST 429),
      *  as opposed to a real error — callers use this to back off and retry instead of surfacing it. */
     public throttled: boolean = false,
-    public retryAfterMs?: number
+    public retryAfterMs?: number,
+    /** True when Shopify itself failed ("Internal error", a 502), so asking again is worth it. */
+    public transient: boolean = false
   ) {
     super(message);
     this.name = "ShopifyApiError";
@@ -290,7 +292,8 @@ interface ShopifyGraphqlErrorExtensions {
 
 interface ShopifyGraphqlResponse<T> {
   data?: T;
-  errors?: Array<{ message: string; extensions?: ShopifyGraphqlErrorExtensions }>;
+  /** A plain text when the token itself is refused. */
+  errors?: Array<{ message: string; extensions?: ShopifyGraphqlErrorExtensions }> | string;
   extensions?: {
     cost?: {
       requestedQueryCost?: number;
@@ -322,12 +325,13 @@ async function shopifyGraphqlFetch<T>(
 
   const body: ShopifyGraphqlResponse<T> | null = await res.json().catch(() => null);
   const throttleStatus = body?.extensions?.cost?.throttleStatus;
+  const errors = typeof body?.errors === "string" ? [{ message: body.errors, extensions: undefined }] : body?.errors ?? [];
 
-  if (body?.errors?.some((e) => e.extensions?.code === "THROTTLED")) {
+  if (errors.some((e) => e.extensions?.code === "THROTTLED")) {
     // Shopify's GraphQL cost bucket recovers at `restoreRate` points/sec — estimate the wait
     // against this query's requested cost, not a fixed guess. A fixed 50 produced zero-millisecond
     // retries for larger collection queries that Shopify had already rejected.
-    const requestedCost = body.extensions?.cost?.requestedQueryCost ?? 50;
+    const requestedCost = body?.extensions?.cost?.requestedQueryCost ?? 50;
     const deficit = throttleStatus ? Math.max(0, requestedCost - throttleStatus.currentlyAvailable) : requestedCost;
     const estimatedMs = throttleStatus && throttleStatus.restoreRate > 0
       ? Math.ceil((deficit / throttleStatus.restoreRate) * 1000)
@@ -341,9 +345,12 @@ async function shopifyGraphqlFetch<T>(
     throw new ShopifyApiError("Shopify's API rate limit was reached — retrying shortly.", 429, true, retryAfterSec * 1000);
   }
 
-  if (!res.ok || !body || body.errors?.length) {
-    const message = body?.errors?.[0]?.message ?? `Shopify GraphQL request failed (${res.status})`;
-    throw new ShopifyApiError(message, res.status);
+  if (!res.ok || !body || errors.length) {
+    const message = errors[0]?.message ?? `Shopify GraphQL request failed (${res.status})`;
+    // Shopify answers 200 to its own internal errors.
+    const transient =
+      res.status >= 500 || (res.ok && !body) || errors.some((e) => e.extensions?.code === "INTERNAL_SERVER_ERROR");
+    throw new ShopifyApiError(message, res.status, false, undefined, transient);
   }
 
   if (!body.data) {
@@ -1321,6 +1328,64 @@ export async function listShopifyCollectionTitles(
   return (data.collection?.products.nodes ?? [])
     .filter((node) => node.status === "ACTIVE" && node.title)
     .map((node) => node.title as string);
+}
+
+const COLLECTION_STATES_QUERY = `
+  query CollectionStates($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Collection {
+        legacyResourceId
+        updatedAt
+        ruleSet { appliedDisjunctively }
+        productsCount { count }
+      }
+    }
+  }
+`;
+
+/** Shopify's limit on ids per `nodes` query. */
+const NODES_PER_QUERY = 250;
+
+export interface ShopifyCollectionState {
+  id: string;
+  updatedAt: string;
+  /** Filled by rules rather than by hand. */
+  automatic: boolean;
+  productsCount: number;
+}
+
+/**
+ * When each collection was last edited and how many products it holds; a deleted one is left out.
+ * Two cheap queries for 300 collections, against one per collection page for reading their products.
+ */
+export async function listShopifyCollectionStates(
+  domain: string,
+  accessToken: string,
+  collectionIds: readonly string[]
+): Promise<ShopifyCollectionState[]> {
+  const states: ShopifyCollectionState[] = [];
+  for (let i = 0; i < collectionIds.length; i += NODES_PER_QUERY) {
+    const { data } = await shopifyGraphqlFetch<{
+      nodes: Array<{
+        legacyResourceId?: string;
+        updatedAt?: string;
+        ruleSet?: { appliedDisjunctively: boolean } | null;
+        productsCount?: { count: number };
+      } | null>;
+    }>(domain, accessToken, COLLECTION_STATES_QUERY, {
+      ids: collectionIds.slice(i, i + NODES_PER_QUERY).map(toCollectionGid),
+    });
+    for (const node of data.nodes) {
+      if (!node?.legacyResourceId || !node.updatedAt) continue;
+      states.push({
+        id: String(node.legacyResourceId),
+        updatedAt: node.updatedAt,
+        automatic: Boolean(node.ruleSet),
+        productsCount: node.productsCount?.count ?? 0,
+      });
+    }
+  }
+  return states;
 }
 
 /** `getShopifyCollections` reads the REST endpoints, which return bare numeric ids, while the

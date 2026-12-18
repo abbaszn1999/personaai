@@ -1,9 +1,8 @@
 import { enqueueCatalogMessages, type CatalogQueueMessage } from "@/lib/db/catalog-queue";
 import { updateCatalogSyncState, type StoreConnectionRow } from "@/lib/db/store-connections";
-import type { RawCatalogProduct } from "./sync-types";
 import { createCatalogPager, type CatalogPager } from "./pager";
 import { sleep } from "./timeout";
-import { computeSourceHash, sourceConfigKey } from "./source-hash";
+import { changedAmong, sourceConfigKey, type ChangedProduct } from "./source-hash";
 import { loadSourceHashes } from "@/lib/db/catalog-source-hashes";
 import { getAcsPublishStampId } from "@/lib/db/sizing-runs";
 import { listHeldSyncProductIds, markSyncProductsRemoved } from "@/lib/db/sync-new-products";
@@ -45,9 +44,16 @@ export interface EnqueueOptions {
    * stored hashes cannot be read.
    */
   skipUnchanged?: boolean;
+  /** Told slice by slice what a `skipUnchanged` walk found. */
+  onFound?: (found: FoundInSlice) => void;
 }
 
-type UnchangedFilter = (product: RawCatalogProduct, sourceCategoryIds: string[]) => boolean;
+export interface FoundInSlice {
+  /** Differs from what was last written. */
+  changed: ChangedProduct[];
+  /** New to the store since Setup published: waits for the merchant's Sync. */
+  fresh: CatalogQueueMessage[];
+}
 
 /**
  * Walks the selected slice of a merchant's catalog and puts one message per product on the
@@ -73,16 +79,14 @@ export async function enqueueCatalogSync(
     return { enqueued: 0, pages: 0, duplicates: 0 };
   }
 
-  let unchanged: UnchangedFilter | undefined;
+  let stored: Map<string, string> | null = null;
+  let configKey = "";
   let holdNew: HoldFilter | undefined;
   let dropGone: ((walkedIds: ReadonlySet<string>) => Promise<void>) | undefined;
   if (options.skipUnchanged) {
-    const [stored, publishId] = await Promise.all([loadSourceHashes(connection.id), getAcsPublishStampId(connection.id)]);
-    if (stored) {
-      const configKey = sourceConfigKey(connection, publishId);
-      unchanged = (product, sourceCategoryIds) =>
-        stored.get(product.externalId) === computeSourceHash(product, sourceCategoryIds, configKey);
-    }
+    const [hashes, publishId] = await Promise.all([loadSourceHashes(connection.id), getAcsPublishStampId(connection.id)]);
+    stored = hashes;
+    configKey = sourceConfigKey(connection, publishId);
     // The reconcile is where a product missed by its webhook is found. One new since Setup
     // published waits for Sync like a webhook's would, and one already waiting stays out of ACS.
     if (await syncHoldActive(connection.id)) {
@@ -98,7 +102,8 @@ export async function enqueueCatalogSync(
           "reconcile",
           known,
         );
-        return new Set([...(detected?.heldIds ?? []), ...(waiting ?? [])]);
+        const fresh = detected?.heldIds ?? new Set<string>();
+        return { fresh, held: new Set([...fresh, ...(waiting ?? [])]) };
       };
       // A whole-selection walk is also the proof a waiting product is still sold: one it did
       // not reach was deleted or left the selected categories without a webhook saying so.
@@ -119,22 +124,31 @@ export async function enqueueCatalogSync(
   let enqueued = 0;
   let unchangedCount = 0;
   for await (const slice of readCatalogSlices(connection.id, pager, walk)) {
-    const held = holdNew ? await holdNew(slice) : new Set<string>();
+    const { fresh, held } = holdNew ? await holdNew(slice) : NOTHING_HELD;
     const all = held.size > 0 ? slice.filter((message) => !held.has(message.product.externalId)) : slice;
-    const messages = unchanged
-      ? all.filter((message) => !unchanged(message.product, message.sourceCategoryIds))
-      : all;
-    unchangedCount += all.length - messages.length;
+    let messages = all;
+    if (options.skipUnchanged) {
+      const changed = changedAmong(all, stored, configKey);
+      messages = changed.map((product) => product.message);
+      unchangedCount += all.length - messages.length;
+      options.onFound?.({ changed, fresh: slice.filter((message) => fresh.has(message.product.externalId)) });
+    }
     for (let i = 0; i < messages.length; i += ENQUEUE_CHUNK) {
       enqueued += await enqueueCatalogMessages(messages.slice(i, i + ENQUEUE_CHUNK));
     }
   }
 
   const result: EnqueueResult = { enqueued, pages: walk.pages, duplicates: walk.duplicates };
-  return unchanged ? { ...result, unchanged: unchangedCount } : result;
+  return stored ? { ...result, unchanged: unchangedCount } : result;
 }
 
-type HoldFilter = (messages: CatalogQueueMessage[]) => Promise<Set<string>>;
+interface HeldInSlice {
+  fresh: ReadonlySet<string>;
+  /** `fresh` and the ones already waiting for Sync. */
+  held: ReadonlySet<string>;
+}
+type HoldFilter = (messages: CatalogQueueMessage[]) => Promise<HeldInSlice>;
+const NOTHING_HELD: HeldInSlice = { fresh: new Set(), held: new Set() };
 
 /** Products read from the store per step of a walk's second pass. Three of the pager's parallel
  *  100-id reads; at ~13 KB a product, about 4 MB held at a time whatever the store's size. */
@@ -153,7 +167,7 @@ export interface CatalogIdWalk {
  * found under (see `membership`). Only ids are held, so a 54,000-product store costs a few
  * megabytes here instead of the ~700 MB its full products would.
  */
-export async function walkCatalogIds(pager: CatalogPager): Promise<CatalogIdWalk> {
+export async function walkCatalogIds(pager: Pick<CatalogPager, "groups" | "fetchIdsPage">): Promise<CatalogIdWalk> {
   const walkedCategories = new Map<string, Set<string>>();
   const order: string[] = [];
   let pages = 0;
