@@ -1,6 +1,6 @@
 # Production topology for Persona. The web service answers shoppers and merchants; every background job
 # runs on a machine of its own in the `persona-jobs` workflow, started when it is due and shut down when
-# it ends (see Documentation/BACKGROUND_JOBS.md). A large catalog sync therefore never competes with
+# it ends (see Documentation/Scalability/BACKGROUND_JOBS.md). A large catalog sync therefore never competes with
 # shoppers' chats for CPU or memory, and the web service can scale out on its own. Rate limits are shared through Key Value so adding
 # chat instances does not multiply them.
 #
@@ -133,7 +133,7 @@ services:
       - key: NODE_VERSION
         value: "22"
 
-  # The rate-limit counters all web servers share (see Documentation/RATE_LIMITS.md). Nothing in it has to
+  # The rate-limit counters all web servers share (see Documentation/Scalability/RATE_LIMITS.md). Nothing in it has to
   # survive a restart, and the app counts without it while it is down.
   - type: keyvalue
     name: persona-limits
