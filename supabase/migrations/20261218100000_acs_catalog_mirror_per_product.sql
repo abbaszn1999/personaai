@@ -117,6 +117,12 @@ create trigger acs_catalog_mirror_derive
   before insert or update on public.acs_catalog_mirror_by_product
   for each row execute function public.acs_catalog_mirror_derive();
 
+-- Each product's documents are read together through the old shape's own index, in product order, so
+-- that gathering them needs no sort and no hash table. Either would spill every document to temporary
+-- files, and a small disk fills up: on 20 December 2026 this ran production's disk full and was undone.
+set local enable_sort = off;
+set local enable_hashagg = off;
+
 insert into public.acs_catalog_mirror_by_product
   (connection_id, primary_id, record, availability, brand_key, haystack, document, publish_id, written_at, sizes)
 select m.connection_id,
@@ -139,35 +145,48 @@ select m.connection_id,
 from public.acs_catalog_mirror m
 group by m.connection_id, m.primary_id;
 
--- Every document, read back out of the new shape, against the rows it was built from.
+set local enable_sort = on;
+set local enable_hashagg = on;
+
+-- Every document, read back out of the new shape, against the rows it was built from. Each document is
+-- reduced to a fingerprint of all its fields, and each side to the number of its documents and two sums
+-- of their fingerprints, which match only when the two sides hold the same documents. One pass over each
+-- side, with nothing kept on disk.
 do $$
 declare
-  differing bigint;
+  old_side record;
+  new_side record;
 begin
-  with old_documents as (
-    select acs_id, connection_id, primary_id, product_type, availability, brand_key, haystack, record,
-           document, publish_id, written_at
+  select count(*) as documents,
+         sum(('x' || substr(fingerprint, 1, 15))::bit(60)::bigint::numeric) as low,
+         sum(('x' || substr(fingerprint, 16, 15))::bit(60)::bigint::numeric) as high
+    into old_side
+  from (
+    select md5(row(acs_id, connection_id, primary_id, product_type, availability, brand_key, haystack, record,
+                   document, publish_id, written_at)::text) as fingerprint
     from public.acs_catalog_mirror
-  ),
-  new_documents as (
-    select p.primary_id as acs_id, p.connection_id, p.primary_id, 'PRIMARY'::text as product_type, p.availability,
-           p.brand_key, p.haystack, p.record, p.document, p.publish_id, p.written_at
+  ) old_documents;
+
+  select count(*) as documents,
+         sum(('x' || substr(fingerprint, 1, 15))::bit(60)::bigint::numeric) as low,
+         sum(('x' || substr(fingerprint, 16, 15))::bit(60)::bigint::numeric) as high
+    into new_side
+  from (
+    select md5(row(p.primary_id, p.connection_id, p.primary_id, 'PRIMARY'::text, p.availability, p.brand_key,
+                   p.haystack, p.record, p.document, p.publish_id, p.written_at)::text) as fingerprint
     from public.acs_catalog_mirror_by_product p
     where p.record is not null
     union all
-    select size.key, p.connection_id, p.primary_id, 'VARIANT', size.value ->> 'a', size.value ->> 'k',
-           size.value ->> 'h', size.value -> 'r', null::jsonb, size.value ->> 'p', (size.value ->> 'w')::timestamptz
+    select md5(row(size.key, p.connection_id, p.primary_id, 'VARIANT'::text, size.value ->> 'a', size.value ->> 'k',
+                   size.value ->> 'h', size.value -> 'r', null::jsonb, size.value ->> 'p',
+                   (size.value ->> 'w')::timestamptz)::text)
     from public.acs_catalog_mirror_by_product p
     cross join lateral jsonb_each(p.sizes) as size
-  )
-  select count(*) into differing
-  from (
-    (select * from old_documents except all select * from new_documents)
-    union all
-    (select * from new_documents except all select * from old_documents)
-  ) different;
-  if differing > 0 then
-    raise exception 'acs_catalog_mirror: % document(s) differ after conversion; nothing was changed', differing;
+  ) new_documents;
+
+  if old_side.documents <> new_side.documents or old_side.low <> new_side.low or old_side.high <> new_side.high then
+    raise exception 'acs_catalog_mirror: the % old and % new documents differ after conversion; nothing was changed',
+      old_side.documents, new_side.documents;
   end if;
 end;
 $$;
