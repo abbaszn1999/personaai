@@ -1,13 +1,13 @@
 # Persona scalability audit
 
-First audit 12 December 2026, re-tested with 10 large stores on 14 December, status brought up to date on 18 December 2026. This file holds the whole report and every issue found: the sprint's P0, P1 and P2 items, and the issues found along the way. The other files in this folder describe the work in detail:
+First audit 12 December 2026, re-tested with 10 large stores on 14 December, status brought up to date on 19 December 2026. This file holds the whole report and every issue found: the sprint's P0, P1 and P2 items, and the issues found along the way. The other files in this folder describe the work in detail:
 
 | File | What it covers | Audit item |
 |---|---|---|
 | [BACKGROUND_JOBS.md](BACKGROUND_JOBS.md) | Background jobs on Render Workflows: how they run, and how to go back | P0, the background worker as its own service |
 | [RATE_LIMITS.md](RATE_LIMITS.md) | Every rate limit, and how all servers count them together through Redis | P0, Redis for the rate limiter |
 | [CATALOG_SYNC.md](CATALOG_SYNC.md) | The hourly catalog sync, its faster way of reading stores, and the 21 December review | P1, the hourly sync |
-| [CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md) | Options for a smaller catalog copy in the database; nothing chosen yet | P1, one row per product |
+| [CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md) | The smaller catalog copy: the options, the choice of one row per product, the replacement built on persona-dev, and how to release it | P1, one row per product |
 
 New documents about this work go in this folder too.
 
@@ -30,6 +30,7 @@ Also fixed along the way, outside the table, and live in production since 18 Dec
 **In test**
 
 - The faster hourly sync, in production since 18 December side by side with the full read, which still does all the writing. Nothing was missed in the hours compared on the first day. It is reviewed on 21 December, and no store switches to it without the owner's yes.
+- The smaller catalog copy, one row per product (P1): built on persona-dev on 18 and 19 December as one replacement of the current copy, which keeps its name and becomes one row per product. Every feature that reads or writes it gave the same answers as before on all 4 stores, in 286 MB instead of 2,462 MB, and the way back was tested too. Production only with the owner's yes, in one release.
 
 **To do**
 
@@ -47,7 +48,7 @@ For the owner, a few minutes each:
 Decisions waiting:
 
 - [ ] 21 December: the faster sync review, then which stores switch to it.
-- [ ] Whether and how to make the catalog copy smaller ([CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md)).
+- [ ] Releasing the smaller catalog copy to production: the conversion, the code, and one re-check of every store against Google ([CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md), section 9).
 - [ ] Whether to delete the 22 shopper accounts and 23 avatar photos that persona-dev copied from production on 12 December. They are real shoppers' details, and no test needs them.
 
 After P0 come the six P1 items (before about 10 large stores), the three P2 items (before about 50 to 100), and the [seven issues found along the way](#other-issues-found-during-the-sprint).
@@ -248,7 +249,7 @@ P0 items are needed before marketing brings in large stores, P1 before about 10 
 | P0 | Run the background worker as its own Render service | The widget's servers stop sharing CPU with catalog work | Half a day | Cost: one more server | Released 17 December, on Render Workflows: each job runs on its own machine. [BACKGROUND_JOBS.md](BACKGROUND_JOBS.md) |
 | P0 | Request Google quota raises: ACS products (4 million to 60 million or more), searches (300 to 3,000 or more a minute), imports (100 to 1,000 or more a minute); move Gemini to Tier 3 | Removes the cap of about 7 large stores and the chat errors from 150 shoppers | Forms only; Google answers within 48 hours | None | Not started |
 | P0 | Move the database from Micro to Small after the code fixes, and to Medium before 5 large stores | Memory and disk speed for several large catalogs; the limit the re-test hit first | Settings; a few minutes of downtime | Cost: about $15, then about $60 a month | Not started |
-| P1 | Store the mirror as one row per product with its sizes inside, not a full row per size | About 1.5 GB down to about 0.2 GB per large store; reads several times faster | 3 to 5 days | Medium; Step 5's size view must be rebuilt | Not started; options in [CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md) |
+| P1 | Store the mirror as one row per product with its sizes inside, not a full row per size | About 1.5 GB down to about 0.2 GB per large store; reads several times faster | 3 to 5 days | Medium; every read and write of the copy is rebuilt | Built and tested on persona-dev on 18 and 19 December: 2,462 MB down to 286 MB for the 4 stores, the same answers, reads as fast as before and the slowest much faster. Not in production yet ([CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md)) |
 | P1 | Queue product ids, not whole 13 KB products | Queue 10 to 100 times smaller | 1 day | Low | Not started |
 | P1 | Read full catalogs with Shopify's Bulk Operations export instead of page by page | Scan, publish and sync of 54,000 products in minutes instead of about 30 | 3 to 4 days | Low | Not started |
 | P1 | Hourly sync: rely on webhooks plus products changed since the last sync, spread stores across the hour | Hourly work stays small as stores grow | 2 days | Low | In test: side by side in production since 18 December, review on 21 December ([CATALOG_SYNC.md](CATALOG_SYNC.md)). Spreading stores across the hour is not done |

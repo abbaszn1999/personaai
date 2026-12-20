@@ -23,6 +23,11 @@ import type { BrandType } from "@/lib/db/sizing-coverage";
  * Writes here swallow their own errors, so a missing table (migration not applied yet) or a database
  * hiccup never fails the ACS write it follows. The Stage 5 and path config reads tell the two apart:
  * a missing table means "walk ACS", a database that could not answer throws `MirrorReadError`.
+ *
+ * One row per product, with its sizes inside it (migration `20261218100000_acs_catalog_mirror_per_product`):
+ * a document is the product's own record or one of its sizes, and keeps everything a row per document
+ * kept. The database functions named below read and write documents within those rows, so every
+ * function here answers exactly as it did when each document was a row of its own.
  */
 
 const MIRROR = "acs_catalog_mirror";
@@ -31,7 +36,10 @@ const STATEMENT_TIMEOUT = "57014";
 const PRUNE_ATTEMPTS = 4;
 const PRUNE_RETRY_MS = 20_000;
 const STATE = "acs_catalog_mirror_state";
+/** Documents per write call. */
 const WRITE_CHUNK = 500;
+/** A Step 5 search total is counted exactly up to this many matching products, then estimated. */
+const SEARCH_EXACT_UP_TO = 500;
 /** How long a missing table disables the mirror before it is tried again. */
 const DISABLE_MS = 10 * 60_000;
 /** How old a reconciliation may get before the worker walks ACS for the store again. Every write to
@@ -134,6 +142,25 @@ export function toMirrorRow(product: AcsProduct, connectionId: string, writtenAt
   };
 }
 
+type MirrorRow = ReturnType<typeof toMirrorRow>;
+
+/** A document as `acs_catalog_mirror_write` takes it: the same fields as a row of its own. */
+function toDocument(row: MirrorRow) {
+  return {
+    c: row.connection_id,
+    i: row.acs_id,
+    pi: row.primary_id,
+    t: row.product_type,
+    a: row.availability,
+    k: row.brand_key,
+    h: row.haystack,
+    r: row.record,
+    d: row.document,
+    p: row.publish_id,
+    w: row.written_at,
+  };
+}
+
 /** Clears trust in a store's mirror, so the worker reconciles it with ACS. Retried, because the write
  *  that failed and this one share a database: losing both would leave a wrong mirror trusted. */
 async function markIncomplete(db: Db, connectionIds: Iterable<string>): Promise<void> {
@@ -195,21 +222,27 @@ export async function listMirrorsToRepair(limits: { untrusted: number; aged: num
 const MIN_WRITE_CHUNK = 50;
 
 /**
- * Writes rows in chunks. A chunk that hits the statement timeout is written again as two halves: the
- * first attempt left what it read in memory, so a half that follows is far quicker, and one slow
- * moment does not cost the store its trusted mirror. Returns the error that could not be got past.
+ * Writes documents into their products' rows, in chunks. A chunk that hits the statement timeout is
+ * written again as two halves: the first attempt left what it read in memory, so a half that follows
+ * is far quicker, and one slow moment does not cost the store its trusted mirror. With `keepSince`
+ * (a walk that began then), a document written at or after it is left as it is. Returns the error that
+ * could not be got past.
  */
-async function upsertRows(
+async function writeRows(
   db: Db,
-  rows: ReturnType<typeof toMirrorRow>[],
+  rows: MirrorRow[],
+  keepSince?: string,
   chunk = WRITE_CHUNK,
 ): Promise<{ code?: string; message?: string } | null> {
   for (let i = 0; i < rows.length; i += chunk) {
     const part = rows.slice(i, i + chunk);
-    const { error } = await db.from(MIRROR).upsert(part, { onConflict: "connection_id,acs_id" });
+    const { error } = await db.rpc("acs_catalog_mirror_write", {
+      p_docs: part.map(toDocument),
+      ...(keepSince ? { p_keep_since: keepSince } : {}),
+    });
     if (!error) continue;
     if (error.code !== STATEMENT_TIMEOUT || part.length <= MIN_WRITE_CHUNK) return error;
-    const failed = await upsertRows(db, part, Math.ceil(part.length / 2));
+    const failed = await writeRows(db, part, keepSince, Math.ceil(part.length / 2));
     if (failed) return failed;
   }
   return null;
@@ -225,7 +258,7 @@ export async function mirrorImported(products: readonly AcsProduct[]): Promise<v
     return connectionId ? [toMirrorRow(product, connectionId, writtenAt)] : [];
   });
   try {
-    const error = await upsertRows(db, rows);
+    const error = await writeRows(db, rows);
     if (error) {
       report("mirrorImported", error);
       if (!missingTable(error)) await markIncomplete(db, rows.map((row) => row.connection_id));
@@ -270,11 +303,12 @@ export async function mirrorAvailability(acsId: string, availability: AcsAvailab
   if (!db || !connectionId) return;
   try {
     if (availability === "OUT_OF_STOCK") await forgetHash(db, connectionId, acsId);
-    const { error } = await db
-      .from(MIRROR)
-      .update({ availability, written_at: new Date().toISOString() })
-      .eq("connection_id", connectionId)
-      .eq("acs_id", acsId);
+    const { error } = await db.rpc("acs_catalog_mirror_set_availability", {
+      p_connection_id: connectionId,
+      p_acs_id: acsId,
+      p_availability: availability,
+      p_written_at: new Date().toISOString(),
+    });
     if (error) {
       report("mirrorAvailability", error);
       if (!missingTable(error)) await markIncomplete(db, [connectionId]);
@@ -291,7 +325,7 @@ export async function mirrorDeleted(acsId: string): Promise<void> {
   if (!db || !connectionId) return;
   try {
     await forgetHash(db, connectionId, acsId);
-    const { error } = await db.from(MIRROR).delete().eq("connection_id", connectionId).eq("acs_id", acsId);
+    const { error } = await db.rpc("acs_catalog_mirror_delete", { p_connection_id: connectionId, p_acs_id: acsId });
     if (error) {
       report("mirrorDeleted", error);
       if (!missingTable(error)) await markIncomplete(db, [connectionId]);
@@ -331,28 +365,10 @@ export interface MirrorReconciler {
 export function createMirrorReconciler(connectionId: string, walkStartedAt: number): MirrorReconciler {
   const since = new Date(walkStartedAt).toISOString();
   let failed = false;
-  let recent: Promise<Set<string> | null> | undefined;
   const fail = () => {
     failed = true;
     return false;
   };
-  const touched = (db: Db) =>
-    (recent ??= (async () => {
-      const ids = new Set<string>();
-      for (let after: string | null = null; ; ) {
-        let query = db.from(MIRROR).select("acs_id").eq("connection_id", connectionId).gte("written_at", since);
-        if (after !== null) query = query.gt("acs_id", after);
-        const { data, error } = await query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
-        if (error) {
-          report("reconcile touched", error);
-          return null;
-        }
-        const rows = (data ?? []) as Array<{ acs_id: string }>;
-        for (const row of rows) ids.add(row.acs_id);
-        if (rows.length < DOCUMENT_PAGE) return ids;
-        after = rows[rows.length - 1].acs_id;
-      }
-    })());
 
   return {
     async add(products) {
@@ -360,13 +376,11 @@ export function createMirrorReconciler(connectionId: string, walkStartedAt: numb
       const db = await database();
       if (!db) return fail();
       try {
-        const skip = await touched(db);
-        if (!skip) return fail();
         const writtenAt = new Date().toISOString();
-        const rows = products
-          .filter((product) => !skip.has(product.id))
-          .map((product) => toMirrorRow(product, connectionId, writtenAt));
-        const error = await upsertRows(db, rows);
+        const rows = products.map((product) => toMirrorRow(product, connectionId, writtenAt));
+        // A document written since the walk began is newer than what the walk read: the database
+        // keeps it as it is, however late in the walk it was written.
+        const error = await writeRows(db, rows, since);
         if (error) {
           report("reconcile upsert", error);
           return fail();
@@ -384,14 +398,13 @@ export function createMirrorReconciler(connectionId: string, walkStartedAt: numb
       if (!db) return fail();
       try {
         // Right after a walk rewrote a large store, the index still holds an entry for every old
-        // row version and the delete visits each one, past the statement timeout, even with nothing
-        // left to delete. That first pass marks them dead, so a retry moments later is quick.
+        // row version and the prune visits each one, past the statement timeout, even with nothing
+        // left to drop. That first pass marks them dead, so a retry moments later is quick.
         for (let attempt = 1; ; attempt++) {
-          const { error: pruneError } = await db
-            .from(MIRROR)
-            .delete()
-            .eq("connection_id", connectionId)
-            .lt("written_at", since);
+          const { error: pruneError } = await db.rpc("acs_catalog_mirror_prune", {
+            p_connection_id: connectionId,
+            p_before: since,
+          });
           if (!pruneError) break;
           report("reconcile prune", pruneError);
           if (pruneError.code !== STATEMENT_TIMEOUT || attempt >= PRUNE_ATTEMPTS) return fail();
@@ -458,9 +471,6 @@ function fromCursor(cursor: string | undefined): PagePosition | null {
   }
 }
 
-/** A value inside a PostgREST `or` filter, where commas, dots and brackets otherwise mean something. */
-const quoted = (value: string) => `"${value.replace(/["\\]/g, (char) => `\\${char}`)}"`;
-
 /**
  * One Stage 5 page from the mirror, or null when the mirror is not trusted for this store (never
  * reconciled, a write failed since, or the tables do not exist) and the caller must read ACS.
@@ -513,38 +523,30 @@ export async function readMirrorPage(
         : [...(options.brandTypes ?? new Map())].filter(([, type]) => type === options.brandType).map(([key]) => key);
     if (brandKeys?.length === 0) return empty;
 
-    const filtered = (columns: string, count?: { count: "estimated"; head: true }) => {
-      let rows = db.from(MIRROR).select(columns, count).eq("connection_id", connectionId);
-      if (options.type) rows = rows.eq("product_type", options.type);
-      if (options.availability) rows = rows.eq("availability", options.availability);
-      if (brandKeys) rows = brandKeys.length === 1 ? rows.eq("brand_key", brandKeys[0]) : rows.in("brand_key", brandKeys);
-      if (query) rows = rows.ilike("haystack", `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`);
-      return rows;
+    const filters = {
+      p_connection_id: connectionId,
+      p_type: options.type ?? null,
+      p_availability: options.availability ?? null,
+      p_brand_keys: brandKeys,
+      p_pattern: query ? `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%` : null,
     };
-
-    let page = filtered("acs_id, primary_id, product_type, record, availability");
     const after = fromCursor(options.cursor);
-    if (after) {
-      const [primary, type, id] = [quoted(after.primary_id), quoted(after.product_type), quoted(after.acs_id)];
-      page = page
-        // Where the index starts reading; the line below then drops what the last page showed.
-        .gte("primary_id", after.primary_id)
-        .or(
-          `primary_id.gt.${primary},and(primary_id.eq.${primary},product_type.gt.${type}),` +
-            `and(primary_id.eq.${primary},product_type.eq.${type},acs_id.gt.${id})`,
-        );
-    }
-    const ordered = page
-      .order("primary_id", { ascending: true })
-      .order("product_type", { ascending: true })
-      .order("acs_id", { ascending: true });
 
     const [{ data, error }, narrowed] = await Promise.all([
-      // One row more than shown, which says for certain whether there is a next page.
-      after ? ordered.limit(options.limit + 1) : ordered.range(options.offset, options.offset + options.limit),
-      // A search can match a large share of the store ("dress": 128,000 rows); counting them exactly
-      // took 6.6 s. The estimate is exact for small results and the planner's figure for large ones.
-      query || brandKeys ? filtered("acs_id", { count: "estimated", head: true }) : null,
+      // Each document, then its sizes, as one row each, after the cursor's document (so page 20,000
+      // costs what page 1 does) or at the offset; one row more than shown, which says for certain
+      // whether there is a next page.
+      db.rpc("acs_catalog_mirror_page", {
+        ...filters,
+        p_after_primary: after?.primary_id ?? null,
+        p_after_type: after?.product_type ?? null,
+        p_after_id: after?.acs_id ?? null,
+        p_offset: after ? 0 : options.offset,
+        p_limit: options.limit + 1,
+      }),
+      // A search can match a large share of the store ("dress": 128,000 documents). Counted exactly
+      // for a brand filter and for small results, estimated for large ones.
+      query || brandKeys ? db.rpc("acs_catalog_mirror_count", { ...filters, p_exact_up_to: SEARCH_EXACT_UP_TO }) : null,
     ]);
     const unread = error ?? narrowed?.error;
     if (unread) {
@@ -555,8 +557,15 @@ export async function readMirrorPage(
     const found = fetched.slice(0, options.limit);
     const more = fetched.length > found.length;
     const seen = options.offset + found.length;
+    const narrowedCount = narrowed ? Number((narrowed.data as { count?: number | string } | null)?.count ?? 0) : null;
     // An estimate below what the pages themselves show would end them early, so it gives way to them.
-    const total = !narrowed ? matching : more ? Math.max(narrowed.count ?? 0, seen + 1) : found.length > 0 ? seen : (narrowed.count ?? 0);
+    const total = narrowedCount === null
+      ? matching
+      : more
+        ? Math.max(narrowedCount, seen + 1)
+        : found.length > 0
+          ? seen
+          : narrowedCount;
 
     // Availability is read from its column: an out-of-stock patch updates only that.
     const rows = found.map((row) =>
@@ -584,7 +593,7 @@ export async function readMirrorPage(
 const DOCUMENT_PAGE = 1_000;
 
 interface MirrorDocumentRead {
-  acs_id: string;
+  primary_id: string;
   availability: string;
   document: AcsProduct | null;
 }
@@ -628,17 +637,18 @@ export async function readMirrorDocumentPages(
 
     // Keyset paging: each page starts after the last id of the one before, so page 50 costs what
     // page 1 does. An offset re-reads every earlier document and runs into the statement timeout.
+    // A product's own document is the row's `record`, so its id is the row's.
     for (let after: string | null = null; ; ) {
       const from: string | null = after;
       const { data, error } = await withRetry(() => {
         let query = db
           .from(MIRROR)
-          .select("acs_id, availability, document")
+          .select("primary_id, availability, document")
           .eq("connection_id", connectionId)
-          .eq("product_type", "PRIMARY")
+          .not("record", "is", null)
           .eq("availability", "IN_STOCK");
-        if (from !== null) query = query.gt("acs_id", from);
-        return query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
+        if (from !== null) query = query.gt("primary_id", from);
+        return query.order("primary_id", { ascending: true }).limit(DOCUMENT_PAGE);
       });
       if (error) {
         if (missingTable(error)) return false;
@@ -652,7 +662,7 @@ export async function readMirrorDocumentPages(
       }
       if (page.length > 0) await onPage(page);
       if (rows.length < DOCUMENT_PAGE) return true;
-      after = rows[rows.length - 1].acs_id;
+      after = rows[rows.length - 1].primary_id;
     }
   } catch (error) {
     throw error instanceof MirrorReadError ? error : new MirrorReadError("read a store's documents", error);
@@ -710,7 +720,7 @@ export async function listStaleMirrorIds(connectionId: string, runId: string): P
   }
 }
 
-const ID_CHUNK = 200;
+const ID_CHUNK = 500;
 
 /**
  * Which of these documents the store's mirror holds, or null when the mirror is not trusted and the
@@ -734,16 +744,15 @@ export async function mirroredIds(connectionId: string, acsIds: readonly string[
 
     const found = new Set<string>();
     for (let i = 0; i < acsIds.length; i += ID_CHUNK) {
-      const { data, error } = await db
-        .from(MIRROR)
-        .select("acs_id")
-        .eq("connection_id", connectionId)
-        .in("acs_id", acsIds.slice(i, i + ID_CHUNK));
+      const { data, error } = await db.rpc("acs_catalog_mirror_present", {
+        p_connection_id: connectionId,
+        p_ids: acsIds.slice(i, i + ID_CHUNK),
+      });
       if (error) {
         report("ids", error);
         return null;
       }
-      for (const row of (data ?? []) as Array<{ acs_id: string }>) found.add(row.acs_id);
+      for (const id of (data ?? []) as string[]) found.add(id);
     }
     return found;
   } catch (error) {
@@ -761,26 +770,13 @@ export async function listImagelessMirrorIds(connectionId: string): Promise<stri
     const { data: state } = await db.from(STATE).select("complete_at").eq("connection_id", connectionId).maybeSingle();
     if (!(state as { complete_at: string | null } | null)?.complete_at) return null;
 
-    const groups = new Map<string, { ids: string[]; hasImage: boolean }>();
-    for (let after: string | null = null; ; ) {
-      let query = db.from(MIRROR).select("acs_id, primary_id, record").eq("connection_id", connectionId);
-      if (after !== null) query = query.gt("acs_id", after);
-      const { data, error } = await query.order("acs_id", { ascending: true }).limit(DOCUMENT_PAGE);
-      if (error) {
-        report("imageless", error);
-        return null;
-      }
-      const rows = (data ?? []) as Array<{ acs_id: string; primary_id: string; record: { imageUrl?: string | null } | null }>;
-      for (const row of rows) {
-        const group = groups.get(row.primary_id) ?? { ids: [], hasImage: false };
-        group.ids.push(row.acs_id);
-        if (row.record?.imageUrl) group.hasImage = true;
-        groups.set(row.primary_id, group);
-      }
-      if (rows.length < DOCUMENT_PAGE) break;
-      after = rows[rows.length - 1].acs_id;
+    // Kept per product as its rows are written (`has_image`), so only those products are read.
+    const { data, error } = await db.rpc("acs_catalog_mirror_imageless", { p_connection_id: connectionId });
+    if (error) {
+      report("imageless", error);
+      return null;
     }
-    return [...groups.values()].filter((group) => !group.hasImage).flatMap((group) => group.ids);
+    return (data ?? []) as string[];
   } catch (error) {
     console.warn("[acs/mirror listImagelessMirrorIds]", error instanceof Error ? error.message : error);
     return null;
