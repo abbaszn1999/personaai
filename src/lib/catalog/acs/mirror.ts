@@ -798,6 +798,55 @@ export async function listStaleMirrorIds(connectionId: string, runId: string): P
   }
 }
 
+const IN_STOCK_PAGE = 1_000;
+
+/**
+ * The ACS ids of the products this store has in stock in ACS, by the copy: a product whose own record
+ * or any of its sizes is in stock. Null when the copy is not trusted for this store or cannot be read,
+ * so that nothing is taken out of stock on its word.
+ */
+export async function listInStockMirrorProductIds(connectionId: string): Promise<string[] | null> {
+  const db = await database();
+  if (!db) return null;
+  try {
+    const { data: state, error: stateError } = await db
+      .from(STATE)
+      .select("complete_at")
+      .eq("connection_id", connectionId)
+      .maybeSingle();
+    if (stateError) {
+      report("in-stock state", stateError);
+      return null;
+    }
+    if (!(state as { complete_at: string | null } | null)?.complete_at) return null;
+
+    const ids: string[] = [];
+    for (let after = ""; ; ) {
+      const { data, error } = await withRetry(() =>
+        db
+          .from(MIRROR)
+          .select("primary_id")
+          .eq("connection_id", connectionId)
+          .or("and(record.not.is.null,availability.eq.IN_STOCK),sizes_in_stock.gt.0")
+          .gt("primary_id", after)
+          .order("primary_id")
+          .limit(IN_STOCK_PAGE),
+      );
+      if (error) {
+        report("in-stock ids", error);
+        return null;
+      }
+      const page = (data ?? []) as Array<{ primary_id: string }>;
+      for (const row of page) ids.push(row.primary_id);
+      if (page.length < IN_STOCK_PAGE) return ids;
+      after = page[page.length - 1].primary_id;
+    }
+  } catch (error) {
+    console.warn("[acs/mirror listInStockMirrorProductIds]", error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
 const ID_CHUNK = 500;
 
 /**

@@ -46,6 +46,12 @@ export interface EnqueueOptions {
   skipUnchanged?: boolean;
   /** Told slice by slice what a `skipUnchanged` walk found. */
   onFound?: (found: FoundInSlice) => void;
+  /**
+   * Given every product id in the selection, once the walk has read the whole of it: only on a walk of
+   * the whole selection (no `onlyCategoryIds`, no `updatedAfter`) that reached the end of every
+   * category. Before anything is enqueued, so that a failure in it fails the walk.
+   */
+  onWalked?: (walkedIds: ReadonlySet<string>) => Promise<void>;
 }
 
 export interface FoundInSlice {
@@ -120,6 +126,9 @@ export async function enqueueCatalogSync(
 
   const walk = await walkCatalogIds(pager);
   if (dropGone) await dropGone(new Set(walk.order));
+  if (options.onWalked && walk.complete && !options.onlyCategoryIds && !options.updatedAfter) {
+    await options.onWalked(new Set(walk.order));
+  }
 
   let enqueued = 0;
   let unchangedCount = 0;
@@ -160,6 +169,8 @@ export interface CatalogIdWalk {
   walkedCategories: Map<string, Set<string>>;
   pages: number;
   duplicates: number;
+  /** False when a category was cut off at `MAX_PAGES`: the ids are then not the whole selection. */
+  complete: boolean;
 }
 
 /**
@@ -172,11 +183,16 @@ export async function walkCatalogIds(pager: Pick<CatalogPager, "groups" | "fetch
   const order: string[] = [];
   let pages = 0;
   let duplicates = 0;
+  let complete = true;
 
   for (const group of pager.groups) {
     let cursor: string | null = null;
 
-    for (let page = 0; page < MAX_PAGES; page++) {
+    for (let page = 0; ; page++) {
+      if (page >= MAX_PAGES) {
+        complete = false;
+        break;
+      }
       const result = await pager.fetchIdsPage(group, cursor);
       pages += 1;
 
@@ -197,7 +213,7 @@ export async function walkCatalogIds(pager: Pick<CatalogPager, "groups" | "fetch
     }
   }
 
-  return { order, walkedCategories, pages, duplicates };
+  return { order, walkedCategories, pages, duplicates, complete };
 }
 
 /**

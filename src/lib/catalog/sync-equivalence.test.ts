@@ -114,6 +114,8 @@ vi.mock("@/lib/shopify/client", () => ({
 vi.mock("@/lib/utils/crypto", () => ({ decodeCredentials: () => ({ clientId: "a", clientSecret: "b" }) }));
 vi.mock("./timeout", () => ({ sleep: async () => {} }));
 vi.mock("./path-config/rebuild", () => ({ rebuildStalePathConfigs: vi.fn() }));
+// What leaves the store is retired the same way by both merchants: retire-gone.test.ts.
+vi.mock("./retire-gone", () => ({ retireGoneProducts: async () => 0 }));
 vi.mock("@/lib/db/session-usage", () => ({ findBillingGaps: vi.fn() }));
 
 vi.mock("@/lib/db/catalog-queue", () => ({

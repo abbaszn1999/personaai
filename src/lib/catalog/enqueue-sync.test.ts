@@ -377,6 +377,37 @@ describe("enqueueCatalogSync — new products held for Sync", () => {
     expect(markSyncProductsRemoved).not.toHaveBeenCalled();
   });
 
+  it("hands every product of a whole-selection walk over before anything is queued", async () => {
+    pagesByCategory({ "1": [product("a", ["1"])], "2": [product("b", ["2"])] });
+    detectNewProducts.mockResolvedValue({ recorded: 0, heldIds: new Set() });
+    listHeldSyncProductIds.mockResolvedValue(new Set());
+    const walked: string[][] = [];
+    const queuedBefore: number[] = [];
+
+    await enqueueCatalogSync(conn, {
+      skipUnchanged: true,
+      onWalked: async (ids) => {
+        walked.push([...ids].sort());
+        queuedBefore.push(enqueueCatalogMessages.mock.calls.length);
+      },
+    });
+
+    expect(walked).toEqual([["a", "b"]]);
+    expect(queuedBefore).toEqual([0]);
+  });
+
+  it("hands nothing over from a walk of only some categories, or of what changed lately", async () => {
+    pagesByCategory({ "1": [product("a", ["1"])] });
+    detectNewProducts.mockResolvedValue({ recorded: 0, heldIds: new Set() });
+    listHeldSyncProductIds.mockResolvedValue(new Set());
+    const onWalked = vi.fn(async () => undefined);
+
+    await enqueueCatalogSync(conn, { skipUnchanged: true, onlyCategoryIds: ["1"], onWalked });
+    await enqueueCatalogSync(conn, { skipUnchanged: true, updatedAfter: "2026-12-21T00:00:00.000Z", onWalked });
+
+    expect(onWalked).not.toHaveBeenCalled();
+  });
+
   it("holds nothing back before the first Setup publish", async () => {
     syncHoldActive.mockResolvedValue(false);
     pagesByCategory({ "1": [product("fresh", ["1"])] });

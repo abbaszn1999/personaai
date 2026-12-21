@@ -15,6 +15,7 @@ import {
 import { getAcsPublishStampId, getPublishInProgress } from "@/lib/db/sizing-runs";
 import { listConnectedStores, updateCatalogSyncState, type StoreConnectionRow } from "@/lib/db/store-connections";
 import { rebuildStalePathConfigs } from "./path-config/rebuild";
+import { retireGoneProducts } from "./retire-gone";
 import { findBillingGaps } from "@/lib/db/session-usage";
 
 export const RECONCILE_JOB = "catalog-reconcile";
@@ -37,6 +38,8 @@ export interface ReconciledStore {
   reported?: number;
   enqueued: number;
   unchanged: number;
+  /** Products in stock in ACS that a read of everything no longer found in the store, taken out of stock. */
+  retired?: number;
   seconds: number;
 }
 
@@ -212,7 +215,7 @@ function sinceFor(state: CatalogSyncState): string {
   return new Date(Date.parse(state.checkedAt!) - OVERLAP_MS).toISOString();
 }
 
-type ReadDone = Pick<ReconciledStore, "enqueued" | "unchanged" | "reported">;
+type ReadDone = Pick<ReconciledStore, "enqueued" | "unchanged" | "reported" | "retired">;
 
 async function readChanges(connection: StoreConnectionRow, since: string): Promise<ReadDone> {
   let enqueued = 0;
@@ -234,9 +237,17 @@ async function readEverything(connection: StoreConnectionRow, onFound?: (found: 
   const rechecks = await listSyncRechecks(connection.id).catch(() => []);
   // Only what changed since it was last written: the walk still reads the whole selection
   // from the store, but ACS and the queue are only touched for products that differ.
-  const result = await enqueueCatalogSync(connection, { skipUnchanged: true, onFound });
+  // A walk of the whole selection is also the proof of what the store no longer sells.
+  let retired = 0;
+  const result = await enqueueCatalogSync(connection, {
+    skipUnchanged: true,
+    onFound,
+    onWalked: async (walkedIds) => {
+      retired = await retireGoneProducts(connection, walkedIds);
+    },
+  });
   await clearSyncRechecks(connection.id, rechecks);
-  return { enqueued: result.enqueued, unchanged: result.unchanged ?? 0 };
+  return { enqueued: result.enqueued, unchanged: result.unchanged ?? 0, ...(retired > 0 ? { retired } : {}) };
 }
 
 /** Reads everything, which does the work, after noting what asking for the changes would have done. */

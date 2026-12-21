@@ -39,6 +39,10 @@ vi.mock("@/lib/db/store-connections", () => ({
 }));
 vi.mock("@/lib/db/session-usage", () => ({ findBillingGaps: vi.fn() }));
 vi.mock("./path-config/rebuild", () => ({ rebuildStalePathConfigs: vi.fn() }));
+const retireGoneProducts = vi.fn<(connection: unknown, walkedIds: ReadonlySet<string>) => Promise<number>>(async () => 0);
+vi.mock("./retire-gone", () => ({
+  retireGoneProducts: (connection: unknown, walkedIds: ReadonlySet<string>) => retireGoneProducts(connection, walkedIds),
+}));
 vi.mock("./enqueue-sync", () => ({ enqueueCatalogSync: (connection: unknown, options: EnqueueOptions) => enqueueCatalogSync(connection, options) }));
 vi.mock("./changed-products", () => ({
   checkChangedProducts: (connection: unknown, since: string, options: ChangedCheckOptions) => checkChangedProducts(connection, since, options),
@@ -100,6 +104,27 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("products the store no longer has", () => {
+  it("are retired on a read of everything, and counted in what the hour did", async () => {
+    enqueueCatalogSync.mockImplementation(async (_connection, options) => {
+      await options.onWalked?.(new Set(["a", "b"]));
+      return { enqueued: 0, unchanged: 2 };
+    });
+    retireGoneProducts.mockResolvedValue(3);
+    loadCatalogSyncState.mockResolvedValue(await state({ mode: "full" }));
+
+    expect(await reconcileStore(store)).toMatchObject({ read: "everything", retired: 3 });
+    expect(retireGoneProducts).toHaveBeenCalledWith(store, new Set(["a", "b"]));
+  });
+
+  it("are left alone when only the changes are read", async () => {
+    loadCatalogSyncState.mockResolvedValue(await state());
+
+    expect(await reconcileStore(store)).toMatchObject({ read: "changes" });
+    expect(retireGoneProducts).not.toHaveBeenCalled();
+  });
 });
 
 describe("during a publish", () => {
