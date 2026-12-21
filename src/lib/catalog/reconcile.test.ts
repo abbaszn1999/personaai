@@ -28,7 +28,11 @@ vi.mock("@/lib/db/catalog-sync-state", () => ({
 }));
 vi.mock("@/lib/db/catalog-queue", () => ({ enqueueCatalogMessages: (messages: unknown[]) => enqueueCatalogMessages(messages) }));
 const getPublishInProgress = vi.fn<() => Promise<{ id: string; updatedAt: string } | null>>(async () => null);
-vi.mock("@/lib/db/sizing-runs", () => ({ getAcsPublishStampId: async () => "publish-1", getPublishInProgress: () => getPublishInProgress() }));
+const getAcsPublishStampId = vi.fn<() => Promise<string | null>>(async () => "publish-1");
+vi.mock("@/lib/db/sizing-runs", () => ({
+  getAcsPublishStampId: () => getAcsPublishStampId(),
+  getPublishInProgress: () => getPublishInProgress(),
+}));
 vi.mock("@/lib/db/store-connections", () => ({
   updateCatalogSyncState: (id: string, patch: unknown) => updateCatalogSyncState(id, patch),
   listConnectedStores: async () => [],
@@ -87,6 +91,7 @@ beforeEach(async () => {
   });
   readCategoriesKey.mockResolvedValue("categories-1");
   getPublishInProgress.mockResolvedValue(null);
+  getAcsPublishStampId.mockResolvedValue("publish-1");
   loadCatalogSyncState.mockResolvedValue(null);
   await reconcileStore(store);
   settingsKey = saved().settingsKey!;
@@ -114,6 +119,19 @@ describe("during a publish", () => {
     loadCatalogSyncState.mockResolvedValue(await state());
 
     expect(await reconcileStore(store)).toMatchObject({ read: "changes" });
+  });
+
+  // Read as no publish at all, every product's fingerprint would change: the whole catalog written that
+  // hour, and again the next.
+  it("fails the hour when the publish id cannot be read, rather than syncing without it", async () => {
+    getAcsPublishStampId.mockRejectedValue(new Error("could not read the store's publish id: timeout"));
+    loadCatalogSyncState.mockResolvedValue(await state());
+
+    await expect(reconcileStore(store)).rejects.toThrow("could not read the store's publish id");
+    expect(checkChangedProducts).not.toHaveBeenCalled();
+    expect(enqueueCatalogSync).not.toHaveBeenCalled();
+    expect(enqueueCatalogMessages).not.toHaveBeenCalled();
+    expect(saveCatalogSyncState).not.toHaveBeenCalledWith("s", expect.objectContaining({ settingsKey: expect.any(String) }));
   });
 
   it("fails the hour when it cannot tell whether the store is publishing", async () => {

@@ -76,8 +76,9 @@ const retireStaleAcsProducts = vi.fn(async (connectionId: string, runId: string)
 vi.mock("@/lib/catalog/acs/catalog-reads", () => ({
   retireStaleAcsProducts: (connectionId: string, runId: string) => retireStaleAcsProducts(connectionId, runId),
 }));
+const getAcsPublishStampId = vi.fn<(connectionId: string) => Promise<string | null>>(async () => "publish-run-1");
 vi.mock("@/lib/db/sizing-runs", () => ({
-  getAcsPublishStampId: async () => "publish-run-1",
+  getAcsPublishStampId: (connectionId: string) => getAcsPublishStampId(connectionId),
   getActiveSizingRun: (connectionId: string) => getActiveSizingRun(connectionId),
   listActivePublishingSizingRuns: () => listActivePublishingSizingRuns(),
   updateSizingRun: (runId: string, patch: unknown) => updateSizingRun(runId, patch),
@@ -218,6 +219,18 @@ describe("drainCatalogQueue — source hashes", () => {
     expect(syncProductsToAcs).not.toHaveBeenCalled();
     expect(saveSourceHashes).not.toHaveBeenCalled();
     // Neither acknowledged nor retired: it stays on the queue and comes back after the visibility timeout.
+    expect(ackCatalogMessages.mock.calls.flatMap((call) => call[0] as number[])).not.toContain(1);
+    expect(archiveCatalogMessages.mock.calls.flatMap((call) => call[0] as number[])).not.toContain(1);
+  });
+
+  it("retries a batch whose publish id could not be read instead of writing it with none", async () => {
+    getAcsPublishStampId.mockRejectedValueOnce(new Error("could not read the store's publish id: statement timeout"));
+    queueOnce([message(1, "p-1")]);
+
+    await drainCatalogQueue();
+
+    expect(syncProductsToAcs).not.toHaveBeenCalled();
+    expect(saveSourceHashes).not.toHaveBeenCalled();
     expect(ackCatalogMessages.mock.calls.flatMap((call) => call[0] as number[])).not.toContain(1);
     expect(archiveCatalogMessages.mock.calls.flatMap((call) => call[0] as number[])).not.toContain(1);
   });

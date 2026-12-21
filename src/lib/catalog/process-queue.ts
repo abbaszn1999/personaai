@@ -403,7 +403,15 @@ async function processConnectionBatch(connectionId: string, batch: QueuedMessage
       return batch.map(() => "failed");
     }
   }
-  const publishId = await getAcsPublishStampId(connectionId);
+  let publishId: string | null;
+  try {
+    publishId = await getAcsPublishStampId(connectionId);
+  } catch (error) {
+    // Written without it, the batch would carry no publish id, and the publish settling next would
+    // take it for leftovers. It waits and is retried, as when the charts cannot be read.
+    console.error(`[catalog process-queue] publish id unavailable for ${connectionId}, retrying ${batch.length} later`, error);
+    return batch.map(() => "failed");
+  }
   const prepared = batch.map((message) => {
     const sourceCategoryIds = message.body.sourceCategoryIds ?? [];
     const rawWithMembership = { ...message.body.product, sourceCategoryIds };

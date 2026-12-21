@@ -203,14 +203,6 @@ export async function getLastPublishedAt(connectionId: string): Promise<string |
 }
 
 /**
- * The id every product written to ACS right now should carry as `persona_publish_id`.
- *
- * A publish stamps its own run id on everything it writes, so once it settles anything still
- * carrying another id is leftover from an earlier catalog and can be retired. Writes outside a
- * publish (a webhook, a category-scope backfill) carry the run id currently live in ACS instead, so
- * they are never mistaken for leftovers by the publish that finishes next.
- */
-/**
  * The publish to ACS that is running or waiting for this store, with when it last moved, or null when
  * there is none. Throws when the database does not answer: the hourly sync must not guess.
  */
@@ -231,6 +223,18 @@ export async function getPublishInProgress(connectionId: string): Promise<{ id: 
   return { id: row.id, updatedAt: row.updated_at };
 }
 
+/**
+ * The id every product written to ACS right now should carry as `persona_publish_id`.
+ *
+ * A publish stamps its own run id on everything it writes, so once it settles anything still
+ * carrying another id is leftover from an earlier catalog and can be retired. Writes outside a
+ * publish (a webhook, a category-scope backfill) carry the run id currently live in ACS instead, so
+ * they are never mistaken for leftovers by the publish that finishes next.
+ *
+ * Null only when the store has never published. Throws when the database does not answer: an id
+ * guessed as null would be written on products as no publish at all, and would change every
+ * product's fingerprint, so that the hourly sync wrote the whole catalog again, and again the hour after.
+ */
 export async function getAcsPublishStampId(connectionId: string): Promise<string | null> {
   const { data, error } = await db
     .from("sizing_runs")
@@ -242,13 +246,20 @@ export async function getAcsPublishStampId(connectionId: string): Promise<string
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-
-  if (error) {
-    console.error("[db/sizing-runs getAcsPublishStampId]", error);
-  }
+  if (error) throw new Error(`could not read the store's publish id: ${error.message}`);
   if (data) return (data as { id: string }).id;
 
-  return (await getLatestPublishedSizingRun(connectionId))?.id ?? null;
+  const { data: live, error: liveError } = await db
+    .from("sizing_runs")
+    .select("id")
+    .eq("connection_id", connectionId)
+    .eq("kind", "setup")
+    .not("published_at", "is", null)
+    .order("published_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (liveError) throw new Error(`could not read the store's publish id: ${liveError.message}`);
+  return (live as { id: string } | null)?.id ?? null;
 }
 
 export interface SizingRunPatch {
