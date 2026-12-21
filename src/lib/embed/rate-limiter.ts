@@ -25,6 +25,10 @@ export interface EmbedCaller {
   key: string;
   /** Known only by internet address, which many shoppers can share. */
   byAddress: boolean;
+  /** The internet address of a caller known by its session, counted too: a session token is not
+   *  checked before the limits, so a script sending a new made-up token with every request would
+   *  otherwise be held back by nothing but the store's ceiling. */
+  address?: string;
 }
 
 interface BucketLimit {
@@ -129,6 +133,10 @@ export async function allowEmbedRequest(
 
   // The caller first: what one caller is refused must not use up the store's ceiling.
   if (!(await take(`${kind}:${embedToken}:${caller.key}`, caller.byAddress ? budget.address : budget.shopper, cost))) {
+    return false;
+  }
+  // A session's address shares the budget of requests sent from it without one.
+  if (!caller.byAddress && caller.address && !(await take(`${kind}:${embedToken}:${caller.address}`, budget.address, cost))) {
     return false;
   }
   return take(`${kind}:${embedToken}`, budget.store, cost);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trackBackgroundWork } from "@/lib/runtime/background-work";
+import { storeSyncMinute } from "./schedule";
 
 const beginBackgroundJob = vi.fn(async () => 1);
 const finishBackgroundJob = vi.fn<(key: string, token: string, cooldown?: number) => Promise<void>>(async () => undefined);
@@ -36,8 +37,10 @@ vi.mock("@/lib/db/sizing-runs", () => ({
 vi.mock("@/lib/sizing/jobs", () => ({ claimAndAdvanceSizingRun: () => claimAndAdvanceSizingRun() }));
 vi.mock("@/lib/db/store-connections", () => ({ getStoreConnectionById: (id: string) => getStoreConnectionById(id) }));
 vi.mock("@/lib/catalog/enqueue-sync", () => ({ startCatalogBackfill: (...args: unknown[]) => startCatalogBackfill(...args) }));
+const recordScheduledJobAt = vi.fn<(name: string, at: number) => Promise<void>>(async () => undefined);
 vi.mock("@/lib/db/scheduled-jobs", () => ({
   claimScheduledJob: () => claimScheduledJob(),
+  recordScheduledJobAt: (name: string, at: number) => recordScheduledJobAt(name, at),
   retryScheduledJobIn: (...args: [string, number, number]) => retryScheduledJobIn(...args),
 }));
 vi.mock("@/lib/db/catalog-sync-state", () => ({ loadCatalogSyncState: () => loadCatalogSyncState() }));
@@ -184,6 +187,16 @@ describe("a store's hourly sync", () => {
   it("leaves the next one to the hour when it went well", async () => {
     await sync();
     expect(retryScheduledJobIn).not.toHaveBeenCalled();
+  });
+
+  it("is recorded on the store's own minute of the hour, so that its next one falls on it", async () => {
+    recordScheduledJobAt.mockClear();
+    const before = Date.now();
+    await sync();
+    const [name, at] = recordScheduledJobAt.mock.calls[0]!;
+    expect(name).toBe("store-sync:s");
+    expect(new Date(at).getUTCMinutes()).toBe(storeSyncMinute("s"));
+    expect(Math.abs(at - before)).toBeLessThanOrEqual(30 * 60_000 + 5_000);
   });
 
   it.each([

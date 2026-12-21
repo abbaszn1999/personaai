@@ -19,6 +19,13 @@ export async function claimScheduledJob(name: string, everySeconds: number): Pro
   return data === true;
 }
 
+/** Records a job just claimed as claimed at `at`, so that it falls due again a period after that time
+ *  rather than after now. Nothing changes when it cannot be written: the job is due a period from now. */
+export async function recordScheduledJobAt(name: string, at: number): Promise<void> {
+  const { error } = await db.from("scheduled_job_claims").update({ claimed_at: new Date(at).toISOString() }).eq("name", name);
+  if (error) console.error("[db/scheduled-jobs recordScheduledJobAt]", name, error.message ?? error);
+}
+
 /** Makes an hourly job that failed due again in `inSeconds`, instead of a whole period after it began. */
 export async function retryScheduledJobIn(name: string, everySeconds: number, inSeconds: number): Promise<void> {
   const claimedAt = new Date(Date.now() - (everySeconds - inSeconds) * 1000).toISOString();

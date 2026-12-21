@@ -7,9 +7,10 @@ import { extractBearerToken, resolveShopperSession, type ResolvedShopperSession 
 
 function callerOf(req: Request | undefined): EmbedCaller | undefined {
   if (!req) return undefined;
+  const address = `ip:${callerAddress(req.headers) ?? "unknown"}`;
   const bearer = extractBearerToken(req);
-  if (bearer) return { key: `s:${createHash("sha256").update(bearer).digest("hex").slice(0, 32)}`, byAddress: false };
-  return { key: `ip:${callerAddress(req.headers) ?? "unknown"}`, byAddress: true };
+  if (bearer) return { key: `s:${createHash("sha256").update(bearer).digest("hex").slice(0, 32)}`, byAddress: false, address };
+  return { key: address, byAddress: true };
 }
 
 /**

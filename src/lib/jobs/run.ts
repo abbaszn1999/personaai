@@ -7,13 +7,13 @@ import { runSetupResetCleanupPass } from "@/lib/catalog/start-from-scratch";
 import { beginBackgroundJob, finishBackgroundJob, renewBackgroundJob } from "@/lib/db/background-jobs";
 import { getCatalogQueueDepth } from "@/lib/db/catalog-queue";
 import { loadCatalogSyncState } from "@/lib/db/catalog-sync-state";
-import { claimScheduledJob, retryScheduledJobIn } from "@/lib/db/scheduled-jobs";
+import { claimScheduledJob, recordScheduledJobAt, retryScheduledJobIn } from "@/lib/db/scheduled-jobs";
 import { getSizingRun, updateSizingRun } from "@/lib/db/sizing-runs";
 import { getStoreConnectionById } from "@/lib/db/store-connections";
 import { settleBackgroundWork } from "@/lib/runtime/background-work";
 import { claimAndAdvanceSizingRun } from "@/lib/sizing/jobs";
 import { jobKey, type Job } from "./kinds";
-import { STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS } from "./schedule";
+import { STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS, storeSyncSlotAt } from "./schedule";
 
 /** How long a machine that stopped reporting keeps its job. Several heartbeats, so a slow database
  *  does not cost a healthy machine its job. */
@@ -170,6 +170,8 @@ async function syncStore(connectionId: string): Promise<void> {
   if (!connection || connection.status !== "connected") return;
   const claim = `${STORE_SYNC_JOB}:${connectionId}`;
   if (!(await claimScheduledJob(claim, STORE_SYNC_SECONDS))) return;
+  // On the store's own minute of the hour, so that stores spread out instead of all syncing together.
+  await recordScheduledJobAt(claim, storeSyncSlotAt(connectionId, Date.now()));
   try {
     const result = await reconcileStore(connection);
     if (result) console.log(`[jobs] sync: ${JSON.stringify(result)}`);

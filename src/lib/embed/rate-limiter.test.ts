@@ -81,6 +81,29 @@ describe("allowEmbedRequest with Redis", () => {
     expect(await allowedOf(1, "paid", shopper("one more"), "small")).toBe(0);
   });
 
+  // A session token is not checked before the limits: a script inventing a new one each time used to be
+  // held back only by the store's ceiling.
+  it("holds back a script that sends a new made-up token with every request, by its address", async () => {
+    vi.stubEnv("EMBED_STORE_PAID_PER_MINUTE", "1000");
+    let allowed = 0;
+    for (let index = 0; index < 300; index += 1) {
+      const fake: EmbedCaller = { key: `s:fake-${index}`, byAddress: false, address: "ip:script" };
+      if (await allowEmbedRequest("small", { kind: "paid", caller: fake })) allowed += 1;
+    }
+    expect(allowed).toBe(120);
+    // The store's real shoppers elsewhere carry on.
+    expect(await allowedOf(10, "paid", { key: "s:real", byAddress: false, address: "ip:home" }, "small")).toBe(10);
+  });
+
+  it("lets shoppers signed in behind one address share that address's budget", async () => {
+    let allowed = 0;
+    for (let index = 0; index < 40; index += 1) {
+      const signedIn: EmbedCaller = { key: `s:shopper-${index}`, byAddress: false, address: "ip:mall" };
+      allowed += await allowedOf(15, "standard", signedIn);
+    }
+    expect(allowed).toBe(480);
+  });
+
   it("goes on when Redis freezes mid-way", async () => {
     expect(await allowedOf(5, "paid", shopper("a"))).toBe(5);
     redis.frozen = true;

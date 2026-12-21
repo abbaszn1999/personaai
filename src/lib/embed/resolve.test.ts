@@ -42,6 +42,18 @@ describe("resolveEmbedRequest", () => {
     expect("workspace" in signedIn && signedIn.shopper?.sessionId).toBe("s-1");
   });
 
+  it("counts made-up session tokens from one address against that address", async () => {
+    let refused = 0;
+    for (let call = 0; call < 200; call += 1) {
+      const result = await resolveEmbedRequest("token", { req: request({ bearer: `fake-${call}`, ip: "192.0.2.7" }), kind: "paid" });
+      if ("error" in result && result.error.status === 429) refused += 1;
+    }
+    // The address's burst of 60 lets the first ones through (to be refused for their session); the rest stop at the limit.
+    expect(refused).toBe(140);
+    const elsewhere = await resolveEmbedRequest("token", { req: request({ bearer: "good", ip: "192.0.2.8" }), kind: "paid" });
+    expect("workspace" in elsewhere).toBe(true);
+  });
+
   it("does not ask for a shopper session on telemetry", async () => {
     const result = await resolveEmbedRequest("token", { req: request(), kind: "telemetry" });
     expect("workspace" in result).toBe(true);
