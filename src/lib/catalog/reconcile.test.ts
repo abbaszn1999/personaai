@@ -27,7 +27,8 @@ vi.mock("@/lib/db/catalog-sync-state", () => ({
   clearSyncRechecks: (id: string, ids: string[]) => clearSyncRechecks(id, ids),
 }));
 vi.mock("@/lib/db/catalog-queue", () => ({ enqueueCatalogMessages: (messages: unknown[]) => enqueueCatalogMessages(messages) }));
-vi.mock("@/lib/db/sizing-runs", () => ({ getAcsPublishStampId: async () => "publish-1" }));
+const getPublishInProgress = vi.fn<() => Promise<{ id: string; updatedAt: string } | null>>(async () => null);
+vi.mock("@/lib/db/sizing-runs", () => ({ getAcsPublishStampId: async () => "publish-1", getPublishInProgress: () => getPublishInProgress() }));
 vi.mock("@/lib/db/store-connections", () => ({
   updateCatalogSyncState: (id: string, patch: unknown) => updateCatalogSyncState(id, patch),
   listConnectedStores: async () => [],
@@ -85,6 +86,7 @@ beforeEach(async () => {
     return { listed: new Set(["a", "x"]), rechecked: ["r"], unchanged: 0 };
   });
   readCategoriesKey.mockResolvedValue("categories-1");
+  getPublishInProgress.mockResolvedValue(null);
   loadCatalogSyncState.mockResolvedValue(null);
   await reconcileStore(store);
   settingsKey = saved().settingsKey!;
@@ -93,6 +95,34 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("during a publish", () => {
+  it("waits for the next hour, reading and writing nothing", async () => {
+    getPublishInProgress.mockResolvedValue({ id: "publish-2", updatedAt: ago(0.1) });
+    loadCatalogSyncState.mockResolvedValue(await state());
+
+    expect(await reconcileStore(store)).toBeNull();
+    expect(checkChangedProducts).not.toHaveBeenCalled();
+    expect(enqueueCatalogSync).not.toHaveBeenCalled();
+    expect(enqueueCatalogMessages).not.toHaveBeenCalled();
+    expect(saveCatalogSyncState).not.toHaveBeenCalled();
+  });
+
+  it("is not held back by a publish that has not moved for six hours", async () => {
+    getPublishInProgress.mockResolvedValue({ id: "publish-2", updatedAt: ago(7) });
+    loadCatalogSyncState.mockResolvedValue(await state());
+
+    expect(await reconcileStore(store)).toMatchObject({ read: "changes" });
+  });
+
+  it("fails the hour when it cannot tell whether the store is publishing", async () => {
+    getPublishInProgress.mockRejectedValue(new Error("could not read the store's publish: timeout"));
+    loadCatalogSyncState.mockResolvedValue(await state());
+
+    await expect(reconcileStore(store)).rejects.toThrow("could not read the store's publish");
+    expect(enqueueCatalogMessages).not.toHaveBeenCalled();
+  });
 });
 
 describe("reading a store's changes", () => {

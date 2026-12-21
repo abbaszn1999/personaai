@@ -210,6 +210,27 @@ export async function getLastPublishedAt(connectionId: string): Promise<string |
  * publish (a webhook, a category-scope backfill) carry the run id currently live in ACS instead, so
  * they are never mistaken for leftovers by the publish that finishes next.
  */
+/**
+ * The publish to ACS that is running or waiting for this store, with when it last moved, or null when
+ * there is none. Throws when the database does not answer: the hourly sync must not guess.
+ */
+export async function getPublishInProgress(connectionId: string): Promise<{ id: string; updatedAt: string } | null> {
+  const { data, error } = await db
+    .from("sizing_runs")
+    .select("id, updated_at")
+    .eq("connection_id", connectionId)
+    .eq("kind", "setup")
+    .eq("stage", "publish")
+    .in("status", ["pending", "running"])
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(`could not read the store's publish: ${error.message}`);
+  if (!data) return null;
+  const row = data as { id: string; updated_at: string };
+  return { id: row.id, updatedAt: row.updated_at };
+}
+
 export async function getAcsPublishStampId(connectionId: string): Promise<string | null> {
   const { data, error } = await db
     .from("sizing_runs")

@@ -133,7 +133,10 @@ vi.mock("@/lib/db/catalog-sync-state", () => ({
   listSyncRechecks: async (id: string) => [...of(id).rechecks],
   clearSyncRechecks: async (id: string, ids: string[]) => ids.forEach((one) => of(id).rechecks.delete(one)),
 }));
-vi.mock("@/lib/db/sizing-runs", () => ({ getAcsPublishStampId: async (id: string) => of(id).publishId }));
+vi.mock("@/lib/db/sizing-runs", () => ({
+  getAcsPublishStampId: async (id: string) => of(id).publishId,
+  getPublishInProgress: async () => null,
+}));
 vi.mock("@/lib/db/store-connections", () => ({ updateCatalogSyncState: async () => true, listConnectedStores: async () => [] }));
 vi.mock("@/lib/db/sync-new-products", () => ({
   listHeldSyncProductIds: async (id: string) => new Set(of(id).pending),

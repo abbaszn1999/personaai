@@ -12,7 +12,7 @@ import {
   saveCatalogSyncState,
   type CatalogSyncState,
 } from "@/lib/db/catalog-sync-state";
-import { getAcsPublishStampId } from "@/lib/db/sizing-runs";
+import { getAcsPublishStampId, getPublishInProgress } from "@/lib/db/sizing-runs";
 import { listConnectedStores, updateCatalogSyncState, type StoreConnectionRow } from "@/lib/db/store-connections";
 import { rebuildStalePathConfigs } from "./path-config/rebuild";
 import { findBillingGaps } from "@/lib/db/session-usage";
@@ -25,6 +25,8 @@ export const RECONCILE_EVERY_SECONDS = 60 * 60;
 const OVERLAP_MS = 30 * 60_000;
 const FULL_READ_EVERY_MS = 24 * 60 * 60_000;
 const ENQUEUE_CHUNK = 50;
+/** A publish that has not moved for this long is taken to be stuck, and no longer holds the sync back. */
+const PUBLISH_STUCK_MS = 6 * 60 * 60_000;
 
 export interface ReconciledStore {
   connectionId: string;
@@ -98,6 +100,15 @@ export async function reconcileStore(connection: StoreConnectionRow): Promise<Re
   // on top would duplicate that work rather than add to it. Also skips stores with no
   // selection yet, which are `idle` and have nothing to reconcile against.
   if (connection.catalogSyncStatus !== "ready") return null;
+  // Nor while the store publishes. The publish id is part of every product's fingerprint, so read during
+  // a publish every product looks changed and would be written to ACS a second time, on the same import
+  // quota. The publish records what it wrote, and the first sync after it reads everything (its settings
+  // changed with the publish id), writing only what really changed meanwhile.
+  const publishing = await getPublishInProgress(connection.id);
+  if (publishing && Date.now() - Date.parse(publishing.updatedAt) < PUBLISH_STUCK_MS) {
+    console.log(`[catalog reconcile] ${connection.id}: publishing (${publishing.id}); this hour's sync waits for the next`);
+    return null;
+  }
 
   const startedAt = Date.now();
   const [state, publishId] = await Promise.all([loadCatalogSyncState(connection.id), getAcsPublishStampId(connection.id)]);
