@@ -1,6 +1,28 @@
 import { db } from "@/lib/supabase/server";
 import { defaultBranding } from "@/modules/workspaces/constants";
 import type { WorkspaceStatus, WorkspaceBranding } from "@/modules/workspaces/types";
+import { isCacheDisabled } from "@/lib/utils/disable-cache";
+
+/** How long a widget's store lookup is reused on one server. Every widget request looked the store up
+ *  by its embed token, the 15-second heartbeat of every open widget included. A change saved here is
+ *  seen at once on this server and within this long on the others. */
+export const EMBED_TOKEN_MEMO_MS = 15_000;
+/** Stores remembered at once on one server; the oldest goes first. */
+const EMBED_TOKENS_KEPT = 5_000;
+
+function embedTokenMemo(): Map<string, { at: number; value: EmbedWorkspaceResolution }> {
+  const holder = globalThis as typeof globalThis & {
+    __personaEmbedTokens?: Map<string, { at: number; value: EmbedWorkspaceResolution }>;
+  };
+  holder.__personaEmbedTokens ??= new Map();
+  return holder.__personaEmbedTokens;
+}
+
+/** Forgets what this server remembers of one store's widget, after its settings or token changed. */
+export function forgetEmbedWorkspace(ownerId: string): void {
+  const memo = embedTokenMemo();
+  for (const [token, entry] of memo) if (entry.value.ownerId === ownerId) memo.delete(token);
+}
 
 export interface WorkspaceRow {
   id: string;
@@ -125,6 +147,7 @@ export async function updateWorkspace(
     .eq("id", ownerId)
     .select(WORKSPACE_SELECT)
     .single();
+  forgetEmbedWorkspace(ownerId);
 
   if (error || !data) {
     console.error("[db/workspaces updateWorkspace]", error);
@@ -151,6 +174,7 @@ export async function deleteWorkspace(id: string, ownerId: string): Promise<bool
       updated_at: new Date().toISOString(),
     })
     .eq("id", ownerId);
+  forgetEmbedWorkspace(ownerId);
 
   if (error) {
     console.error("[db/workspaces deleteWorkspace]", error);
@@ -172,6 +196,9 @@ export interface EmbedWorkspaceResolution {
 
 export async function getWorkspaceByEmbedToken(token: string): Promise<EmbedWorkspaceResolution | null> {
   if (!token) return null;
+  const memo = embedTokenMemo();
+  const kept = memo.get(token);
+  if (kept && Date.now() - kept.at < EMBED_TOKEN_MEMO_MS && !isCacheDisabled()) return kept.value;
 
   const { data, error } = await db
     .from("users")
@@ -179,18 +206,28 @@ export async function getWorkspaceByEmbedToken(token: string): Promise<EmbedWork
     .eq("embed_token", token)
     .maybeSingle();
 
+  // A token that matches no store is not remembered: a script trying made-up tokens would fill the memo.
   if (error || !data) return null;
 
-  return {
+  const value: EmbedWorkspaceResolution = {
     workspaceId: data.id as string,
     ownerId: data.id as string,
     embedEnabled: (data.embed_enabled as boolean) ?? false,
     branding: { ...defaultBranding(), ...((data.branding as Partial<WorkspaceBranding> | null) ?? {}) },
   };
+  memo.delete(token);
+  memo.set(token, { at: Date.now(), value });
+  while (memo.size > EMBED_TOKENS_KEPT) {
+    const oldest = memo.keys().next().value;
+    if (oldest === undefined) break;
+    memo.delete(oldest);
+  }
+  return value;
 }
 
-/** Invalidates every already-deployed snippet for this workspace immediately — used by the
- *  settings page's "Regenerate token" action, which warns the merchant about that before calling it. */
+/** Invalidates every already-deployed snippet for this workspace — at once on this server and within
+ *  `EMBED_TOKEN_MEMO_MS` on the others — used by the settings page's "Regenerate token" action, which
+ *  warns the merchant about that before calling it. */
 export async function regenerateEmbedToken(id: string, ownerId: string): Promise<string | null> {
   if (id !== ownerId) return null;
 
@@ -200,6 +237,7 @@ export async function regenerateEmbedToken(id: string, ownerId: string): Promise
     .eq("id", ownerId)
     .select("embed_token")
     .single();
+  forgetEmbedWorkspace(ownerId);
 
   if (error || !data) {
     console.error("[db/workspaces regenerateEmbedToken]", error);
