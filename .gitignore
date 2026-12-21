@@ -61,6 +61,3 @@ next-env.d.ts
 
 # client demo stores: tools, client data, store credentials and generated product files stay local only
 /clients-merchants/
-
-# Load-test scripts and their test accounts: local only, never on main
-scripts/.tmp/sim-*

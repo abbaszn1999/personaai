@@ -14,6 +14,14 @@ import { ACS_SEARCH_NANOS } from "@/lib/billing/pricing";
 
 const auth = vi.hoisted(() => ({ getAcsAccessToken: vi.fn(() => Promise.resolve("test-token")) }));
 vi.mock("./auth", () => ({ getAcsAccessToken: auth.getAcsAccessToken }));
+// The catalog copy is kept in the database, not in ACS: without this, its writes went through the
+// mocked fetch below (counted as ACS calls) or to whatever database the environment named.
+vi.mock("./mirror", () => ({
+  mirrorImported: vi.fn(async () => undefined),
+  mirrorUntrusted: vi.fn(async () => undefined),
+  mirrorAvailability: vi.fn(async () => undefined),
+  mirrorDeleted: vi.fn(async () => undefined),
+}));
 
 const CONNECTION_ID = "11111111-1111-1111-1111-111111111111";
 const originalProjectId = process.env.ACS_PROJECT_ID;

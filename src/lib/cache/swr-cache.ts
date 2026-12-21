@@ -147,7 +147,8 @@ export function createSwrCache<T>(options: {
         entry !== undefined &&
         !slot.stale &&
         entry.fingerprint === fingerprint &&
-        Date.now() - entry.builtAt <= maxAgeMs;
+        // Strictly younger: a maximum age of 0 means "read again", even within the millisecond it was built.
+        Date.now() - entry.builtAt < maxAgeMs;
 
       if (entry && fresh) return { value: entry.value, builtAt: entry.builtAt, refreshing: false };
 

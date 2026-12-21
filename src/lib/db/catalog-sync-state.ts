@@ -26,8 +26,10 @@ export interface CatalogSyncState {
   comparison: SyncComparison | null;
 }
 
+/** A store with no row yet: quick, as every store since the side-by-side review of 21 December 2026. Its
+ *  first sync reads everything, since nothing is known of it. */
 const NEW_STORE: CatalogSyncState = {
-  mode: "compare",
+  mode: "quick",
   checkedAt: null,
   fullReadAt: null,
   settingsKey: null,

@@ -52,14 +52,34 @@ Measured on 17 December: MoustacheGroup (2,669 products then) edits its selected
 working day, so it gets about six full reads a day instead of 24. Fashionista had not edited one in seven
 days.
 
+## Every store reads only what changed, since 21 December 2026
+
+After 72 hours side by side on every store, from 18 December 11:03 UTC to 21 December 11:00 UTC:
+
+| Store | Hours compared | Changed | Found | Missed, extra, different | Quick check | Full read |
+|---|---|---|---|---|---|---|
+| MoustacheGroup | 62 (9 more read everything: categories changed) | 1,294 | 1,281, and 13 the next hour | 0 | 1.1 s | 82 s |
+| Fashionista | 71 | 0 | 0 | 0 | 0.3 s | 633 s |
+| dimgrey-wolf-212016.hostingersite.com | 71 | 0 | 0 | 0 | 0.4 s | 64 s |
+| My Store | 71 | 0 | 0 | 0 | 0.2 s | 1.6 s |
+
+No quick check failed, no store's sync failed, and nothing waited in `catalog_sync_rechecks`. Every store was
+switched to `quick` on 21 December by `supabase/migrations/20261221100000_catalog_sync_quick.sql`, which also
+makes `quick` the default for a store connected later (in the table and in `loadCatalogSyncState`). Going back
+is in "Going back" below.
+
+Also since 21 December: each store syncs on its own minute of the hour, taken from its id
+(`storeSyncMinute` in `src/lib/jobs/schedule.ts`), and a store's sync waits for the next hour while the store
+publishes.
+
 ## Modes, per store
 
 `catalog_sync_state.mode`, one row per store:
 
 - `full`: everything, every hour. The old behaviour.
-- `compare` (the default for every store): everything, every hour, and alongside it the quick check only
-  takes notes of what it would have found. Nothing it finds is written.
-- `quick`: changes only, with the full reads above.
+- `compare`: everything, every hour, and alongside it the quick check only takes notes of what it would
+  have found. Nothing it finds is written.
+- `quick` (the default for every store since 21 December): changes only, with the full reads above.
 
 Switching needs no deploy; it applies from the next hour:
 
@@ -69,7 +89,7 @@ update catalog_sync_state set mode = 'quick' where connection_id = '<store id>';
 update catalog_sync_state set mode = 'full' where connection_id = '<store id>';
 ```
 
-A store without a row is in `compare`.
+A store without a row is in `quick`.
 
 ## The side-by-side notes
 

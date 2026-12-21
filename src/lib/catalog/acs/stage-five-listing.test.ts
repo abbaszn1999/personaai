@@ -5,6 +5,16 @@ const listProducts = vi.fn();
 vi.mock("./client", () => ({
   listProducts: (...args: unknown[]) => listProducts(...args),
 }));
+// No database: the catalog copy is as when its tables are missing, so Stage 5 reads ACS itself. Without
+// this the tests reached whatever database the environment named, and read or wrote its copy.
+vi.mock("./mirror", () => ({
+  readMirrorPage: vi.fn(async () => null),
+  requestMirrorRepair: vi.fn(async () => undefined),
+  createMirrorReconciler: vi.fn(() => ({ add: async () => false, finish: async () => false })),
+  reconcileMirror: vi.fn(async () => false),
+  mirrorImported: vi.fn(async () => undefined),
+  mirrorUntrusted: vi.fn(async () => undefined),
+}));
 vi.mock("@/lib/cache/snapshot-store", () => ({
   loadSnapshot: vi.fn(async () => null),
   saveSnapshot: vi.fn(async () => undefined),
