@@ -568,7 +568,108 @@ describe("Step 5 page totals", () => {
     const page = await readMirrorPage(STORE, { offset: 0, limit: 25, query: "dress" });
 
     expect(page?.total).toBe(1200);
+    expect(page?.totalUnknown).toBeUndefined();
     expect(rpcArgs("acs_catalog_mirror_count")).toEqual([expect.objectContaining({ p_pattern: "%dress%", p_exact_up_to: 500 })]);
+  });
+
+  describe("a search total", () => {
+    const pageOf = (length: number) => ({ data: Array.from({ length }, () => ({ record: {} })) });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("is counted once a minute for the same search and filters, and again for another", async () => {
+      answer = (call) => {
+        if (call.table === "acs_catalog_mirror_state") return trusted;
+        if (call.table === "rpc:acs_catalog_mirror_counts") return { data: countRows };
+        if (call.table === "rpc:acs_catalog_mirror_count") return { data: { count: 1200, exact: false } };
+        return pageOf(26);
+      };
+
+      await readMirrorPage(STORE, { offset: 0, limit: 25, query: "dress" });
+      await readMirrorPage(STORE, { offset: 25, limit: 25, query: "dress" });
+      expect(rpcArgs("acs_catalog_mirror_count")).toHaveLength(1);
+
+      await readMirrorPage(STORE, { offset: 0, limit: 25, query: "dress", availability: "IN_STOCK" });
+      await readMirrorPage(STORE, { offset: 0, limit: 25, query: "shirt" });
+      expect(rpcArgs("acs_catalog_mirror_count")).toHaveLength(3);
+    });
+
+    it("is counted again after a minute", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      answer = (call) => {
+        if (call.table === "acs_catalog_mirror_state") return trusted;
+        if (call.table === "rpc:acs_catalog_mirror_counts") return { data: countRows };
+        if (call.table === "rpc:acs_catalog_mirror_count") return { data: { count: 1200, exact: false } };
+        return pageOf(26);
+      };
+
+      await readMirrorPage(STORE, { offset: 0, limit: 25, query: "dress" });
+      vi.setSystemTime(Date.now() + 61_000);
+      await readMirrorPage(STORE, { offset: 0, limit: 25, query: "dress" });
+
+      expect(rpcArgs("acs_catalog_mirror_count")).toHaveLength(2);
+    });
+
+    it("that fails leaves the page whole, with the total unknown", async () => {
+      answer = (call) => {
+        if (call.table === "acs_catalog_mirror_state") return trusted;
+        if (call.table === "rpc:acs_catalog_mirror_counts") return { data: countRows };
+        if (call.table === "rpc:acs_catalog_mirror_count") return { error: { code: "57014", message: "canceling statement due to statement timeout" } };
+        return pageOf(26);
+      };
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+      const page = await readMirrorPage(STORE, { offset: 25, limit: 25, query: "dress" });
+
+      expect(page?.rows).toHaveLength(25);
+      expect(page).toMatchObject({ total: 51, totalUnknown: true, nextCursor: expect.any(String) });
+      // Not kept: the next page tries again.
+      await readMirrorPage(STORE, { offset: 50, limit: 25, query: "dress" });
+      expect(rpcArgs("acs_catalog_mirror_count")).toHaveLength(2);
+      warn.mockRestore();
+    });
+
+    it("that fails on the last page leaves the count the pages show", async () => {
+      answer = (call) => {
+        if (call.table === "acs_catalog_mirror_state") return trusted;
+        if (call.table === "rpc:acs_catalog_mirror_counts") return { data: countRows };
+        if (call.table === "rpc:acs_catalog_mirror_count") return { error: { message: "timeout" } };
+        return pageOf(7);
+      };
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+      const page = await readMirrorPage(STORE, { offset: 25, limit: 25, query: "dress" });
+
+      expect(page).toMatchObject({ total: 32, nextCursor: null });
+      expect(page?.totalUnknown).toBeUndefined();
+      warn.mockRestore();
+    });
+
+    it("that is slow does not hold the page, and serves the pages after once counted", async () => {
+      vi.useFakeTimers();
+      let finish: (answer: Answer) => void = () => undefined;
+      const slow = new Promise<Answer>((resolve) => {
+        finish = resolve;
+      });
+      answer = (call) => {
+        if (call.table === "acs_catalog_mirror_state") return trusted;
+        if (call.table === "rpc:acs_catalog_mirror_counts") return { data: countRows };
+        if (call.table === "rpc:acs_catalog_mirror_count") return slow as unknown as Answer;
+        return pageOf(26);
+      };
+
+      const reading = readMirrorPage(STORE, { offset: 0, limit: 25, query: "dress" });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await reading).toMatchObject({ total: 26, totalUnknown: true });
+
+      finish({ data: { count: 1200, exact: false } });
+      await vi.advanceTimersByTimeAsync(0);
+      const next = await readMirrorPage(STORE, { offset: 25, limit: 25, query: "dress" });
+      expect(next?.total).toBe(1200);
+      expect(rpcArgs("acs_catalog_mirror_count")).toHaveLength(1);
+    });
   });
 });
 
@@ -602,14 +703,15 @@ describe("Step 5 page cursors", () => {
     ]);
   });
 
-  it("keeps a search's total whole on every page", async () => {
+  it("keeps a search's total whole on every page, counting it once", async () => {
     const first = await readMirrorPage(STORE, { offset: 0, limit: 2, query: "dress" });
+    // Counted over the whole search, not from where the page starts.
+    expect(Object.keys(rpcArgs("acs_catalog_mirror_count")[0]).some((key) => key.startsWith("p_after"))).toBe(false);
     calls.length = 0;
     const second = await readMirrorPage(STORE, { offset: 2, limit: 2, query: "dress", cursor: first!.nextCursor! });
 
     expect(second?.total).toBe(5);
-    // Counted over the whole search, not from where the page starts.
-    expect(Object.keys(rpcArgs("acs_catalog_mirror_count")[0]).some((key) => key.startsWith("p_after"))).toBe(false);
+    expect(rpcArgs("acs_catalog_mirror_count")).toEqual([]);
   });
 
   // The planner guessed 2,902 for a search matching 3,434: Next stopped at the guess.

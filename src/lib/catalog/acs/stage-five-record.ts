@@ -32,6 +32,8 @@ export interface AcsStageFiveRow {
 export interface AcsStageFiveListing {
   rows: AcsStageFiveRow[];
   total: number;
+  /** The search or brand total could not be counted in time: `total` is only what the pages show so far. */
+  totalUnknown?: boolean;
   /** Asks for the page after this one; null when there is none, absent when pages go by offset. */
   nextCursor?: string | null;
   counts: {

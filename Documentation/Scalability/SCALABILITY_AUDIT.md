@@ -1,6 +1,6 @@
 # Persona scalability audit
 
-First audit 12 December 2026, re-tested with 10 large stores on 14 December, status brought up to date on 19 December 2026. This file holds the whole report and every issue found: the sprint's P0, P1 and P2 items, and the issues found along the way. The other files in this folder describe the work in detail:
+First audit 12 December 2026, re-tested with 10 large stores on 14 December and again on 21 December, status brought up to date on 21 December 2026. This file holds the whole report and every issue found: the sprint's P0, P1 and P2 items, and the issues found along the way. The other files in this folder describe the work in detail:
 
 | File | What it covers | Audit item |
 |---|---|---|
@@ -11,13 +11,15 @@ First audit 12 December 2026, re-tested with 10 large stores on 14 December, sta
 
 New documents about this work go in this folder too.
 
-## Where things stand on 18 December 2026
+## Where things stand on 20 December 2026
 
 **Released to production**
 
 - 15 December: the first six fixes in the [sprint table](#the-scalability-sprint): Step 5 search and paging, the publish queue, the mirror kept trusted, one lane per merchant, and no catalog walk after a slow page.
 - 17 December: background jobs run on Render Workflows, each on its own machine, no longer inside the web servers.
 - 17 December: the rate limits are counted together on all servers, through Redis.
+- 20 December: the catalog copy keeps one row per product, with its sizes inside: 2,462 MB down to 286 MB, and the whole database from 2,767 MB to 590 MB ([CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md), section 9).
+- 20 December: the production database moved from Micro to Small: 2 GB of memory instead of 1 GB, 512 MB of shared buffers instead of 256 MB, 90 connections instead of 60, and $14.83 a month instead of $9.68. Its disk is 8 GB, 1.9 GB of it used.
 
 Also fixed along the way, outside the table, and live in production since 18 December at the latest:
 
@@ -30,15 +32,15 @@ Also fixed along the way, outside the table, and live in production since 18 Dec
 **In test**
 
 - The faster hourly sync, in production since 18 December side by side with the full read, which still does all the writing. Nothing was missed in the hours compared on the first day. It is reviewed on 21 December, and no store switches to it without the owner's yes.
-- The smaller catalog copy, one row per product (P1): built on persona-dev on 18 and 19 December as one replacement of the current copy, which keeps its name and becomes one row per product. Every feature that reads or writes it gave the same answers as before on all 4 stores, in 286 MB instead of 2,462 MB, and the way back was tested too. Production only with the owner's yes, in one release.
 
 **To do**
 
 P0, before marketing brings in large stores:
 
 - [ ] Ask Google to raise the ACS quotas (products, searches a minute, imports a minute) and move Gemini to Tier 3. These are request forms, sent from the owner's Google account; Google answers within about 48 hours.
-- [ ] Move the production database from Micro to Small (about $15 a month more, a few minutes of downtime), and to Medium (about $60 a month) before 5 large stores.
-- [ ] Run the 10-store test again, to measure everything released since 14 December.
+- [ ] Move the production database to Medium (about $60 a month) before 5 large stores. It moved from Micro to Small on 20 December.
+- [x] Run the 10-store test again: done on 21 December, merchant side 4 → 6 / 10, widget 6 / 10 ([results](#re-test-at-10-stores-21-december)).
+- [ ] Make Step 5's search total cheap for common words, the first limit the 21 December re-test found.
 
 For the owner, a few minutes each:
 
@@ -48,7 +50,6 @@ For the owner, a few minutes each:
 Decisions waiting:
 
 - [ ] 21 December: the faster sync review, then which stores switch to it.
-- [ ] Releasing the smaller catalog copy to production: the conversion, the code, and one re-check of every store against Google ([CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md), section 9).
 - [ ] Whether to delete the 22 shopper accounts and 23 avatar photos that persona-dev copied from production on 12 December. They are real shoppers' details, and no test needs them.
 
 After P0 come the six P1 items (before about 10 large stores), the three P2 items (before about 50 to 100), and the [seven issues found along the way](#other-issues-found-during-the-sprint).
@@ -73,7 +74,72 @@ Persona is ready for about 3 to 5 large stores today, not 100. The 12 December c
 5. Ask Google to raise the ACS quotas and move the Gemini account to Tier 3. The searches quota caused every chat error in the widget test.
 6. After the code work above, move the production database from Micro to Small (about $15 a month) and to Medium (about $60) before 5 large stores. This is the limit the 10-store test hit first.
 
+*Update, 21 December:* the re-test at 10 stores scores the merchant side 6 / 10 (from 4) and the widget 6 / 10. The database is no longer the limit; Step 5 search for a common word is ([results](#re-test-at-10-stores-21-december)).
+
 *Update, 18 December:* items 1 to 3 and the Redis half of item 4 are released. Try-on capacity (item 4, now in P1), the Google requests (item 5) and the database (item 6) are still to do: see [Where things stand](#where-things-stand-on-18-december-2026).
+
+## Re-test at 10 stores, 21 December
+
+The 14 December re-test, repeated after the smaller catalog copy, the Step 5 and repair fixes, and the move
+to the Small database. Same method, scripts and loads; nothing touched production.
+
+- **Data:** Fashionista plus 9 copies on persona-dev: 5.36 million catalog documents in 541,841 product
+  rows, a 2.8 GB catalog copy and a 3.4 GB database (14 December: 15 GB and 14 GB). persona-dev was moved
+  to Small for the test, the same size as production.
+- **Server:** a temporary Render server in Frankfurt (1 CPU, 2 GB) running production's code, with Google,
+  the AI models, Shopify and email faked at their real speeds and ACS's 300 searches a minute enforced.
+
+| Area | 14 December | 21 December | Handles today | Breaks first |
+|---|---|---|---|---|
+| Merchant side | 4 / 10 | 6 / 10 | 10 large stores with 20 merchants at once: every step under 2 s except size charts and the sizing tester | Step 5 search for a common word: its total times out from 5 merchants (6 of 15); at 40 merchants, size charts take 43 s and the tester 33 s |
+| Shopper widget | 6 / 10 | 6 / 10 | About 100 shoppers at once per server with no errors | Unchanged: Google's 300 searches a minute and 6 try-ons at once per server |
+
+**Merchant steps**, typical time on 14 and 21 December:
+
+| Step | 5 merchants | 10 merchants | 20 merchants | 40 merchants |
+|---|---|---|---|---|
+| Tab 5 product table | 16.7 s → 0.4 s | 20.6 s → 0.9 s | 24.0 s → 1.5 s | 64 s, 10 of 78 failed → 4.5 s |
+| Tab 5 filter | 16.4 s → 0.3 s | 27.9 s → 0.5 s | 26.3 s → 2.0 s | 39.3 s → 5.0 s |
+| Tab 5 search | 8.8 s → 7.2 s, 6 of 15 failed | 20.9 s → 8.4 s, 20 of 26 failed | 11.5 s → 9.2 s, 38 of 40 failed | 39.7 s → 10.8 s, 35 of 40 failed |
+| Tab 1 Persona mapping | 1.3 s → 0.4 s | 8.4 s → 0.7 s | 13.7 s → 1.3 s | 14.4 s → 2.6 s |
+| Tab 2 item page | 0.5 s → 0.5 s | 1.6 s → 0.9 s | 5.6 s → 2.1 s | 35 s → 5.8 s |
+| Tab 4 size charts | 5.7 s → 3.5 s | 14.6 s → 5.9 s | 21.8 s → 16.6 s | 74 s, 18 of 39 failed → 43 s |
+| Sizing tester options | 2.8 s → 2.4 s | 22.8 s → 4.3 s | 12.9 s → 10.4 s | 64 s, 10 of 39 failed → 33 s |
+| Usage report | 1.6 s → 0.3 s | 8 of 10 failed → 0.4 s | 6 of 20 failed → 1.4 s | 6 of 39 failed → 3.2 s |
+| **All requests failed** | **0 of 265 → 6 of 395** | **9 of 270 → 20 of 686** | **6 of 540 → 38 of 1,060** | **61 of 1,054 → 35 of 1,080** |
+
+Every failure on 21 December was a Step 5 search. Merchants got through 1.5 to 2.5 times as many clicks in
+the same time. The 30 merchants signing up at once all succeeded, as before; registering still takes about
+10 s, password hashing on one CPU.
+
+**Catalog work at 10 stores:**
+
+| Test | 14 December | 21 December |
+|---|---|---|
+| Step 5 first page, 16 merchants | 8.5 s | 0.22 s |
+| Step 5 page 800, 16 merchants | 47 of 48 failed | 1.3 s, none failed |
+| Step 5 search "dress", 16 merchants | 7 of 48 failed | 42 of 48 failed |
+| Agent summary rebuild, 10 stores at once | 8 of 10 failed | 64 s each, none failed |
+| Publish writes, one store alone | 244 documents a second (36 minutes) | 492 a second (18 minutes) |
+| Publish writes, 9 stores at once | 189 a second | 2,642 a second, none failed |
+| Database memory free, lowest | 0 MB | 813 MB |
+
+**Shoppers:** the same as on 14 December at every load (50 shoppers: no errors; 150: 43 of 374 chats hit
+Google's search quota and 72 of 120 try-ons were refused as busy; 600: one server full). The database stayed
+between 13% and 31% busy.
+
+What the re-test found:
+
+1. **The database is no longer the limit at 10 stores.** Ten catalogs fit in memory, and nothing that reads
+   a whole catalog fails any more.
+2. **Step 5 search for a common word is the new first limit.** Its page is fast (12 ms), but its total
+   counts the matching products and then a 1,000-product sample: about 1.5 s of database work each time, so
+   5 merchants searching at once already reach the 8-second limit. The old copy guessed the total cheaply.
+   The fix is a cheaper total (count products only, a smaller sample) kept for a minute between pages.
+3. **Size charts (Tab 4) and the sizing tester options** slow down the most with load: 43 s and 33 s at 40
+   merchants.
+4. **The widget's limits are unchanged and outside the code:** Google's search quota (P0) and try-on capacity
+   (P1).
 
 ## Re-test at 10 stores, 14 December
 
@@ -248,8 +314,8 @@ P0 items are needed before marketing brings in large stores, P1 before about 10 
 | P0 | Add Redis (Render Key Value) for the rate limiter | Limits hold across all servers | Hours | Low | Released 17 December: [RATE_LIMITS.md](RATE_LIMITS.md) |
 | P0 | Run the background worker as its own Render service | The widget's servers stop sharing CPU with catalog work | Half a day | Cost: one more server | Released 17 December, on Render Workflows: each job runs on its own machine. [BACKGROUND_JOBS.md](BACKGROUND_JOBS.md) |
 | P0 | Request Google quota raises: ACS products (4 million to 60 million or more), searches (300 to 3,000 or more a minute), imports (100 to 1,000 or more a minute); move Gemini to Tier 3 | Removes the cap of about 7 large stores and the chat errors from 150 shoppers | Forms only; Google answers within 48 hours | None | Not started |
-| P0 | Move the database from Micro to Small after the code fixes, and to Medium before 5 large stores | Memory and disk speed for several large catalogs; the limit the re-test hit first | Settings; a few minutes of downtime | Cost: about $15, then about $60 a month | Not started |
-| P1 | Store the mirror as one row per product with its sizes inside, not a full row per size | About 1.5 GB down to about 0.2 GB per large store; reads several times faster | 3 to 5 days | Medium; every read and write of the copy is rebuilt | Built and tested on persona-dev on 18 and 19 December: 2,462 MB down to 286 MB for the 4 stores, the same answers, reads as fast as before and the slowest much faster. Not in production yet ([CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md)) |
+| P0 | Move the database from Micro to Small after the code fixes, and to Medium before 5 large stores | Memory and disk speed for several large catalogs; the limit the re-test hit first | Settings; a few minutes of downtime | Cost: about $15, then about $60 a month | Small since 20 December (a few minutes offline); Medium before 5 large stores |
+| P1 | Store the mirror as one row per product with its sizes inside, not a full row per size | About 1.5 GB down to about 0.2 GB per large store; reads several times faster | 3 to 5 days | Medium; every read and write of the copy is rebuilt | Released 20 December: 2,462 MB down to 286 MB for the 4 stores, the same answers, reads as fast as before and the slowest much faster ([CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md)) |
 | P1 | Queue product ids, not whole 13 KB products | Queue 10 to 100 times smaller | 1 day | Low | Not started |
 | P1 | Read full catalogs with Shopify's Bulk Operations export instead of page by page | Scan, publish and sync of 54,000 products in minutes instead of about 30 | 3 to 4 days | Low | Not started |
 | P1 | Hourly sync: rely on webhooks plus products changed since the last sync, spread stores across the hour | Hourly work stays small as stores grow | 2 days | Low | In test: side by side in production since 18 December, review on 21 December ([CATALOG_SYNC.md](CATALOG_SYNC.md)). Spreading stores across the hour is not done |

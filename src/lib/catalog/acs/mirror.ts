@@ -40,6 +40,14 @@ const STATE = "acs_catalog_mirror_state";
 const WRITE_CHUNK = 500;
 /** A Step 5 search total is counted exactly up to this many matching products, then estimated. */
 const SEARCH_EXACT_UP_TO = 500;
+/** How long a search or brand total is reused: the next pages of a search, and the page read ahead,
+ *  would otherwise count it all again. */
+const NARROWED_TOTAL_MS = 60_000;
+/** Totals kept at once on one server; the oldest goes first. */
+const NARROWED_TOTALS_KEPT = 500;
+/** How long a page waits for its total. The page is shown without it after that, and the total, once it
+ *  is counted, serves the pages after. */
+const NARROWED_TOTAL_WAIT_MS = 3_000;
 /** How long a missing table disables the mirror before it is tried again. */
 const DISABLE_MS = 10 * 60_000;
 /** How old a reconciliation may get before the worker walks ACS for the store again. Every write to
@@ -55,6 +63,29 @@ const MIRROR_REPAIR_QUIET_MS = 10 * 60_000;
 const RETRY_DELAYS_MS = [1_000, 4_000];
 
 let disabledUntil = 0;
+
+/** Search and brand totals counted lately, by store and filters. */
+const narrowedTotals = new Map<string, { count: number; at: number }>();
+
+function rememberNarrowedTotal(key: string, count: number): void {
+  narrowedTotals.delete(key);
+  narrowedTotals.set(key, { count, at: Date.now() });
+  while (narrowedTotals.size > NARROWED_TOTALS_KEPT) {
+    const oldest = narrowedTotals.keys().next().value;
+    if (oldest === undefined) break;
+    narrowedTotals.delete(oldest);
+  }
+}
+
+function recentNarrowedTotal(key: string): number | null {
+  const kept = narrowedTotals.get(key);
+  if (!kept) return null;
+  if (Date.now() - kept.at > NARROWED_TOTAL_MS) {
+    narrowedTotals.delete(key);
+    return null;
+  }
+  return kept.count;
+}
 
 type Db = typeof import("@/lib/supabase/server").db;
 
@@ -532,7 +563,16 @@ export async function readMirrorPage(
     };
     const after = fromCursor(options.cursor);
 
-    const [{ data, error }, narrowed] = await Promise.all([
+    // A search or brand total, counted once a minute at most. It never fails the page: one that cannot
+    // be counted in time is shown as unknown, and one counted late serves the next pages.
+    const narrows = Boolean(query || brandKeys);
+    const totalKey = narrows
+      ? JSON.stringify([connectionId, filters.p_type, filters.p_availability, brandKeys, filters.p_pattern])
+      : "";
+    const kept = narrows ? recentNarrowedTotal(totalKey) : null;
+    const counting = narrows && kept === null ? countNarrowed(db, filters, totalKey) : null;
+
+    const [{ data, error }, counted] = await Promise.all([
       // Each document, then its sizes, as one row each, after the cursor's document (so page 20,000
       // costs what page 1 does) or at the offset; one row more than shown, which says for certain
       // whether there is a next page.
@@ -544,11 +584,10 @@ export async function readMirrorPage(
         p_offset: after ? 0 : options.offset,
         p_limit: options.limit + 1,
       }),
-      // A search can match a large share of the store ("dress": 128,000 documents). Counted exactly
-      // for a brand filter and for small results, estimated for large ones.
-      query || brandKeys ? db.rpc("acs_catalog_mirror_count", { ...filters, p_exact_up_to: SEARCH_EXACT_UP_TO }) : null,
+      // The search or brand total being counted, for as long as the page may wait for it.
+      counting ? withinNarrowedWait(counting) : null,
     ]);
-    const unread = error ?? narrowed?.error;
+    const unread = error;
     if (unread) {
       if (missingTable(unread)) return null;
       throw new MirrorReadError("read a page", unread);
@@ -557,15 +596,19 @@ export async function readMirrorPage(
     const found = fetched.slice(0, options.limit);
     const more = fetched.length > found.length;
     const seen = options.offset + found.length;
-    const narrowedCount = narrowed ? Number((narrowed.data as { count?: number | string } | null)?.count ?? 0) : null;
+    const narrowedCount = kept ?? counted;
+    const totalUnknown = narrows && narrowedCount === null && more;
     // An estimate below what the pages themselves show would end them early, so it gives way to them.
-    const total = narrowedCount === null
+    // An unknown total is what the pages show so far, and one more while there is a next page.
+    const total = !narrows
       ? matching
-      : more
-        ? Math.max(narrowedCount, seen + 1)
-        : found.length > 0
-          ? seen
-          : narrowedCount;
+      : narrowedCount === null
+        ? (more ? seen + 1 : seen)
+        : more
+          ? Math.max(narrowedCount, seen + 1)
+          : found.length > 0
+            ? seen
+            : narrowedCount;
 
     // Availability is read from its column: an out-of-stock patch updates only that.
     const rows = found.map((row) =>
@@ -584,9 +627,44 @@ export async function readMirrorPage(
       counts,
       completeAt,
       nextCursor: more ? toCursor(found[found.length - 1]) : null,
+      ...(totalUnknown ? { totalUnknown: true } : {}),
     };
   } catch (error) {
     throw error instanceof MirrorReadError ? error : new MirrorReadError("read a page", error);
+  }
+}
+
+/**
+ * A search or brand total: counted exactly for a brand filter and for small results, estimated for large
+ * ones ("dress" matches 128,000 documents). Kept for the pages after; null when it could not be counted.
+ */
+async function countNarrowed(db: Db, filters: Record<string, unknown>, key: string): Promise<number | null> {
+  try {
+    const { data, error } = await db.rpc("acs_catalog_mirror_count", { ...filters, p_exact_up_to: SEARCH_EXACT_UP_TO });
+    if (error) {
+      console.warn("[catalog mirror] a Step 5 total could not be counted:", error.message ?? error.code);
+      return null;
+    }
+    const count = Number((data as { count?: number | string } | null)?.count ?? 0);
+    if (!Number.isFinite(count)) return null;
+    rememberNarrowedTotal(key, count);
+    return count;
+  } catch (error) {
+    console.warn("[catalog mirror] a Step 5 total could not be counted:", error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+/** The total if it is counted within the wait, else null; counting carries on for the pages after. */
+async function withinNarrowedWait(counting: Promise<number | null>): Promise<number | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), NARROWED_TOTAL_WAIT_MS);
+  });
+  try {
+    return await Promise.race([counting, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

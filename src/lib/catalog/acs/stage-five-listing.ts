@@ -220,6 +220,7 @@ export async function listAcsStageFiveProducts(
     return {
       rows: mirrored.rows,
       total: mirrored.total,
+      ...(mirrored.totalUnknown ? { totalUnknown: true } : {}),
       counts: mirrored.counts,
       nextCursor: mirrored.nextCursor,
       builtAt: Date.now(),

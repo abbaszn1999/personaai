@@ -467,6 +467,9 @@ export interface AcsStageFiveResponse {
   /** Generated mapper output before first publish; authoritative ProductService data afterward. */
   source: "preview" | "acs";
   total: number;
+  /** The search or brand total could not be counted in time: `total` is what the pages show so far,
+   *  and one more while there is a next page. */
+  totalUnknown?: boolean;
   pageSize: number;
   offset: number;
   /** Hand back as `cursor` for the next page, which is then read from where this one ended. */

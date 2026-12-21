@@ -591,8 +591,16 @@ export function StageFiveAcsTable({
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
           <span>
-            <strong>{(response?.total ?? 0).toLocaleString()}</strong>{" "}
-            {previewMode ? "generated ACS records" : "ACS records"} · page {page} of {maxPage}
+            {response?.totalUnknown ? (
+              <>
+                More than <strong>{Math.max(0, response.total - 1).toLocaleString()}</strong> ACS records · page {page}
+              </>
+            ) : (
+              <>
+                <strong>{(response?.total ?? 0).toLocaleString()}</strong>{" "}
+                {previewMode ? "generated ACS records" : "ACS records"} · page {page} of {maxPage}
+              </>
+            )}
             {previewMode && response ? ` · ${response.rows.length} rows shown` : ""}
             {loading && !showingRequested ? ` · loading page ${page}…` : ""}
           </span>

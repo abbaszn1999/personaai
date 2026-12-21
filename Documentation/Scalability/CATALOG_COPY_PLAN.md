@@ -1,8 +1,8 @@
 # Plan: a smaller catalog copy in our database
 
-**Status:** option C, one row per product, chosen on 18 December 2026 and built as one replacement of the
-current copy (section 9). Built and tested on persona-dev; nothing is in production yet.
-**Written:** 15 December 2026; section 9 on 19 December 2026
+**Status:** released to production on 20 December 2026 (section 9). Option C, one row per product, chosen on
+18 December 2026 and built as one replacement of the current copy.
+**Written:** 15 December 2026; section 9 on 19 and 20 December 2026
 
 ## 1. The question
 
@@ -138,7 +138,7 @@ question 2 does not arise, and there is no side-by-side period, so question 4 do
 Decided by the owner on 18 December 2026: no side-by-side period and no second copy kept in step. The
 current table keeps its name and is converted in place, the old shape is deleted at release, and from then
 on every store, existing and new, uses the new shape for everything. Built and proven on persona-dev on 18
-and 19 December 2026; not in production yet.
+and 19 December 2026, and released to production on 20 December 2026 (see "The release" below).
 
 ### What changes
 
@@ -177,9 +177,11 @@ disconnecting a store. Google's catalog is not touched and no store republishes.
 
 ### Results on persona-dev
 
-- **Conversion**: the 550,981 documents of the 4 stores became 56,615 rows in 283 seconds. It runs in one
-  transaction, which first checks that every document fits one row per product. Before the swap, it
-  compares every document of the new shape with the row it came from.
+- **Conversion**: the 550,981 documents of the 4 stores became 56,615 rows in 105 seconds, with 15 MB of
+  temporary files and 359 MB of write-ahead log (the first version took 283 seconds and several GB of
+  temporary files; see "The release"). It runs in one transaction, which first checks that every
+  document fits one row per product. Before the swap, it compares every document of the new shape with
+  the row it came from, through a fingerprint of all its fields.
   Dev ran it without its last step, which marks every store for re-check: dev runs no repair job, and
   nothing on dev may read Google.
 - **Size**: 286 MB (89 MB of rows, 152 MB of compressed overflow, 45 MB of indexes, 37 MB of them Step 5's
@@ -257,19 +259,46 @@ disconnecting a store. Google's catalog is not touched and no store republishes.
 - **Known limit**: a search with no three letters or digits in a row that matches few products reads its
   whole store. Step 5 then takes about 4 seconds for Fashionista and 0.1 seconds for MoustacheGroup. The old
   copy timed out on these.
-- **The way back**, tested on 18 December 2026. The converted table was turned back into one row per
+- **The way back**, tested on 18 December 2026, and again in its final form on 20 December 2026: 178
+  seconds, 400 MB of temporary files and 1 GB of write-ahead log. The converted table was turned back into one row per
   document with the way-back file. It was identical, row for row, to the original rows kept aside, and so
   were its totals. The release migration then converted it again. All of this ran in one transaction of
   653 seconds, and it committed. Every reader then answered on all 4 stores, with no problems.
 
+### The release, 20 December 2026
+
+- **22:53 UTC, first attempt, undone.** The conversion filled production's disk with temporary files
+  ("No space left on device" at 22:58), so the database rolled it back. Its comparison of every document,
+  old against new, and the grouping of each product's documents both spilled to disk. Production's disk is
+  much smaller than persona-dev's, where the same run had fitted. Nothing changed: the old copy, its
+  totals and its trust were as before, and no other error was logged. Nothing had been pushed or deployed.
+- **The fix**, proven on persona-dev the same evening. The products are now gathered in the order the old
+  index already keeps them, and the comparison sums a fingerprint of every document on each side. Both
+  run in one pass with nothing on disk: 15 MB of temporary files instead of several GB.
+- **23:21 UTC, the conversion.** It committed in 266 seconds without one temporary file. It produced
+  551,217 documents in 56,656 rows, with the totals equal to them. The copy went from 2,462 MB to 286 MB,
+  and the whole database from 2,767 MB to 590 MB.
+- **23:26 to 23:28 UTC, the code**: main at `bb8ab8e`, a `persona-jobs` version and a `personaai` deploy.
+- **The re-check**: the repair job began at 23:31 UTC, on the new code, and logged `[mirror repair] 4 of 4
+  store mirror(s) reconciled with ACS` at 23:41, after 601 seconds. The totals did not change (551,217
+  documents): the copy already matched Google.
+
+Lesson: a migration's temporary files and write-ahead log are measured on persona-dev
+(`pg_stat_database.temp_bytes`, `pg_current_wal_lsn()`) before it runs in production, against production's
+free disk. Supabase does not let the `postgres` role cap them (`temp_file_limit`). The way back would need
+about 2.5 GB for its rows and its log.
+
 ### Releasing it (each step with the owner's yes)
+
+How it was done on 20 December 2026, and how the way back is run.
 
 At a quiet hour, with no publish running. Until then the code waits on its own branch, not on main. Main
 can be deployed for other reasons, and this code against today's table would skip its writes to the copy
 while the copy is still trusted.
 
 1. **Convert production.** A request through the Supabase API is cut off after about a minute, and the
-   conversion takes about 5 minutes, so it runs as a one-off pg_cron job inside the database. The job
+   conversion takes about 5 minutes (266 seconds on 20 December), so it runs as a one-off pg_cron job inside
+   the database. The job
    runs the migration file in one transaction and records it in the migration history. Production records
    each migration under the time it was applied, as `apply_migration` does, with the file as its statement:
 
