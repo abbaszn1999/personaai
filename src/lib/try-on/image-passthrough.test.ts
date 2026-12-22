@@ -81,6 +81,26 @@ describe("preparePhotoForAvatar", () => {
     expect(Math.max(width ?? 0, height ?? 0)).toBe(1536);
   });
 
+  it("with a pass-through cap, sends a photo up to it as it is and shrinks a larger one to the cap", async () => {
+    const limits = { maxSidePx: 800, passMaxSidePx: 2000 };
+    const within = await jpeg(1500, 2000);
+    expect((await preparePhotoForAvatar(within, limits)).data).toBe(within);
+
+    const beyond = await jpeg(1500, 2100);
+    const out = await preparePhotoForAvatar(beyond, limits);
+    expect(out.data).not.toBe(beyond);
+    const { width, height } = await describe_(out.data);
+    expect(Math.max(width ?? 0, height ?? 0)).toBe(800);
+  });
+
+  it("still rewrites a photo within the pass-through cap that breaks another rule", async () => {
+    const heavy = await jpeg(1500, 2000);
+    const out = await preparePhotoForAvatar(heavy, { maxSidePx: 800, passMaxSidePx: 2000, maxBytes: heavy.length - 1 });
+    expect(out.data).not.toBe(heavy);
+    const { width, height } = await describe_(out.data);
+    expect(Math.max(width ?? 0, height ?? 0)).toBe(800);
+  });
+
   it("rewrites a photo that is too heavy even when its dimensions are fine", async () => {
     const bytes = await jpeg(400, 600);
     const out = await preparePhotoForAvatar(bytes, { maxBytes: bytes.length - 1 });
@@ -95,9 +115,9 @@ describe("preparePhotoForAvatar", () => {
     expect(await describe_(out.data)).toMatchObject({ format: "jpeg", width: 200, height: 300 });
   });
 
-  it("rewrites a transparent picture, a CMYK picture and a format the model does not read", async () => {
+  it("sends a transparent picture as it is, and rewrites a CMYK picture and a format the model does not read", async () => {
     const withAlpha = await base(200, 200, 4).png().toBuffer();
-    expect((await preparePhotoForAvatar(withAlpha)).mimeType).toBe("image/jpeg");
+    expect((await preparePhotoForAvatar(withAlpha)).data).toBe(withAlpha);
 
     const cmyk = await base(200, 200).toColourspace("cmyk").jpeg().toBuffer();
     const fromCmyk = await preparePhotoForAvatar(cmyk);

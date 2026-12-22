@@ -109,7 +109,7 @@ async function assertPublicHttpUrl(raw: string): Promise<URL> {
  */
 export async function fetchPublicImage(
   sourceUrl: string,
-  options: { maxBytes?: number; timeoutMs?: number } = {},
+  options: { maxBytes?: number; timeoutMs?: number; accept?: string } = {},
 ): Promise<{ body: Buffer; contentType: string } | null> {
   const maxBytes = options.maxBytes ?? MAX_SOURCE_BYTES;
   let current = await assertPublicHttpUrl(sourceUrl);
@@ -118,7 +118,7 @@ export async function fetchPublicImage(
     const response = await fetch(current, {
       signal: AbortSignal.timeout(options.timeoutMs ?? FETCH_TIMEOUT_MS),
       redirect: "manual",
-      headers: { Accept: "image/avif,image/webp,image/jpeg,image/png,image/*" },
+      headers: { Accept: options.accept ?? "image/avif,image/webp,image/jpeg,image/png,image/*" },
     });
 
     if (response.status >= 300 && response.status < 400) {

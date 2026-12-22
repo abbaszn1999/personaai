@@ -11,7 +11,13 @@ vi.mock("@/lib/images/product-image", () => ({
   isProductImageHostDown: (...args: unknown[]) => isProductImageHostDown(...args),
 }));
 
-import { loadGarmentReference, readImageBytes } from "./image-source";
+import {
+  MAX_DOWNLOADS_PER_HOST,
+  loadGarmentReference,
+  readImageBytes,
+  shopifySizedGarmentUrl,
+  withHostSlot,
+} from "./image-source";
 import { PersonaAgentError } from "./errors";
 
 const BG = "#336699";
@@ -46,6 +52,37 @@ describe("loadGarmentReference", () => {
     );
   });
 
+  it("asks only for formats the model reads, never AVIF", async () => {
+    fetchPublicImage.mockResolvedValue({ body: await png(), contentType: "image/png" });
+    await loadGarmentReference("https://shop.example/a.png");
+    const { accept } = fetchPublicImage.mock.calls[0][1] as { accept: string };
+    expect(accept).toMatch(/^image\/webp,image\/jpeg,image\/png/);
+    expect(accept).not.toContain("avif");
+  });
+
+  it("asks Shopify's CDN for its ready-sized copy first, and sends it as it is", async () => {
+    const sized = await webp(1203, 1600);
+    fetchPublicImage.mockResolvedValue({ body: sized, contentType: "image/webp" });
+    const out = await loadGarmentReference("https://cdn.shopify.com/s/files/1/04/files/coat.png?v=17");
+    expect(fetchPublicImage).toHaveBeenCalledTimes(1);
+    expect(fetchPublicImage.mock.calls[0][0]).toBe(
+      "https://cdn.shopify.com/s/files/1/04/files/coat.png?v=17&width=1600&height=1600",
+    );
+    expect(out.data).toBe(sized);
+    expect(out.mimeType).toBe("image/webp");
+  });
+
+  it("falls back to Shopify's original on the second attempt", async () => {
+    const original = await webp(2400, 1800);
+    fetchPublicImage.mockResolvedValueOnce(null).mockResolvedValueOnce({ body: original, contentType: "image/webp" });
+    const out = await loadGarmentReference("https://cdn.shopify.com/s/files/1/04/files/coat.jpg?v=17");
+    expect(fetchPublicImage.mock.calls.map((call) => call[0])).toEqual([
+      "https://cdn.shopify.com/s/files/1/04/files/coat.jpg?v=17&width=1600&height=1600",
+      "https://cdn.shopify.com/s/files/1/04/files/coat.jpg?v=17",
+    ]);
+    expect(out.data).toBe(original);
+  });
+
   it("sends a store's WebP as it is, with its own type", async () => {
     const original = await webp();
     fetchPublicImage.mockResolvedValue({ body: original, contentType: "image/webp" });
@@ -54,38 +91,31 @@ describe("loadGarmentReference", () => {
     expect(out.data).toBe(original);
   });
 
-  it("shrinks an oversized garment photo to a JPEG within 1600px", async () => {
-    fetchPublicImage.mockResolvedValue({ body: await webp(2400, 1800), contentType: "image/webp" });
-    const out = await loadGarmentReference("https://shop.example/big.webp");
+  it("sends a large store photo as it is: the model bills it the same as a small one", async () => {
+    const big = await webp(2560, 1924);
+    fetchPublicImage.mockResolvedValue({ body: big, contentType: "image/webp" });
+    const out = await loadGarmentReference("https://shop.example/wp-content/uploads/big.webp");
+    expect(out.data).toBe(big);
+    expect(out.mimeType).toBe("image/webp");
+  });
+
+  it("shrinks a garment photo over 4096 px to a JPEG within 1600px", async () => {
+    fetchPublicImage.mockResolvedValue({ body: await webp(4200, 3000), contentType: "image/webp" });
+    const out = await loadGarmentReference("https://shop.example/huge.webp");
     const meta = await sharp(out.data).metadata();
     expect(out.mimeType).toBe("image/jpeg");
     expect(meta.format).toBe("jpeg");
     expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBe(1600);
   });
 
-  it("rewrites a garment with transparency as a JPEG", async () => {
-    const transparent = await sharp({
-      create: { width: 8, height: 8, channels: 4, background: { r: 51, g: 102, b: 153, alpha: 0.5 } },
-    })
-      .png()
-      .toBuffer();
-    fetchPublicImage.mockResolvedValue({ body: transparent, contentType: "image/png" });
-    const out = await loadGarmentReference("https://shop.example/cutout.png");
-    expect(out.mimeType).toBe("image/jpeg");
-    expect((await sharp(out.data).metadata()).format).toBe("jpeg");
-  });
-
-  it("rewrites a garment with an EXIF rotation so it is upright", async () => {
+  it("sends a garment carrying an EXIF rotation as it is", async () => {
     const rotated = await sharp({ create: { width: 8, height: 4, channels: 3, background: BG } })
       .jpeg()
       .withMetadata({ orientation: 6 })
       .toBuffer();
     fetchPublicImage.mockResolvedValue({ body: rotated, contentType: "image/jpeg" });
     const out = await loadGarmentReference("https://shop.example/rotated.jpg");
-    const meta = await sharp(out.data).metadata();
-    expect(out.data).not.toBe(rotated);
-    expect(meta.width).toBe(4);
-    expect(meta.height).toBe(8);
+    expect(out.data).toBe(rotated);
   });
 
   it("reads a garment sent as a data URL", async () => {
@@ -142,6 +172,75 @@ describe("loadGarmentReference", () => {
       data: cached,
       mimeType: "image/jpeg",
     });
+  });
+});
+
+describe("withHostSlot", () => {
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => (resolve = r));
+    return { promise, resolve };
+  }
+
+  it("downloads at most MAX_DOWNLOADS_PER_HOST at a time from one host, the rest in turn", async () => {
+    const gates = Array.from({ length: MAX_DOWNLOADS_PER_HOST + 5 }, deferred);
+    let running = 0;
+    let peak = 0;
+    const all = gates.map((gate, i) =>
+      withHostSlot(`https://cdn.shopify.com/s/files/${i}.jpg`, async () => {
+        running += 1;
+        peak = Math.max(peak, running);
+        await gate.promise;
+        running -= 1;
+        return i;
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(running).toBe(MAX_DOWNLOADS_PER_HOST);
+    gates.forEach((gate) => gate.resolve());
+    expect(await Promise.all(all)).toEqual(gates.map((_, i) => i));
+    expect(peak).toBe(MAX_DOWNLOADS_PER_HOST);
+  });
+
+  it("does not make one host wait behind another", async () => {
+    const busy = deferred();
+    const blocking = Array.from({ length: MAX_DOWNLOADS_PER_HOST }, () =>
+      withHostSlot("https://cdn.shopify.com/a.jpg", () => busy.promise),
+    );
+    await expect(withHostSlot("https://shop.example/b.jpg", async () => "other host")).resolves.toBe("other host");
+    busy.resolve();
+    await Promise.all(blocking);
+  });
+
+  it("frees the place when a download fails", async () => {
+    for (let i = 0; i < MAX_DOWNLOADS_PER_HOST + 1; i++) {
+      await expect(
+        withHostSlot("https://cdn.shopify.com/a.jpg", async () => {
+          throw new Error("timeout");
+        }),
+      ).rejects.toThrow("timeout");
+    }
+    await expect(withHostSlot("https://cdn.shopify.com/a.jpg", async () => "ok")).resolves.toBe("ok");
+  });
+});
+
+describe("shopifySizedGarmentUrl", () => {
+  it("fits a Shopify CDN picture inside the cap, keeping its own query and dropping a crop", () => {
+    expect(shopifySizedGarmentUrl("https://cdn.shopify.com/s/files/1/2/files/a.jpg?v=9&width=400&crop=center")).toBe(
+      "https://cdn.shopify.com/s/files/1/2/files/a.jpg?v=9&width=1600&height=1600",
+    );
+  });
+
+  it("leaves every other address alone: WordPress, other hosts, look-alike hosts, plain http, junk", () => {
+    for (const url of [
+      "https://shop.example/wp-content/uploads/2026/09/a.webp",
+      "https://cdn.shopify.com.evil.example/s/files/a.jpg",
+      "https://cdn.shopify.com/other/a.jpg",
+      "http://cdn.shopify.com/s/files/a.jpg",
+      "not a url",
+    ]) {
+      expect(shopifySizedGarmentUrl(url)).toBeNull();
+    }
   });
 });
 

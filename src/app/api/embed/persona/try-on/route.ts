@@ -14,7 +14,7 @@ import { embedJson, embedOptions } from "@/lib/embed/cors";
 
 /**
  * A render takes ~12-30s. The image model gets two attempts inside a 150 s budget (see
- * gemini-image.ts), so this leaves room for the render queue (up to 30 s) and fetching the garment pictures on top.
+ * gemini-image.ts), so this leaves room for the render queue (up to 60 s) and fetching the garment pictures on top.
  */
 export const maxDuration = 240;
 

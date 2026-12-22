@@ -178,8 +178,8 @@ export async function* generateAvatarVariationsStream(
   if (stylesToUse.length === 0) return;
 
   // Prepared once and shared by every variation: the reference photo is identical across the
-  // batch. A photo that is already fine (a readable format, upright, within 1536px and 2 MB, no
-  // transparency) goes to the model as it is; anything else is straightened, capped at 1536px and
+  // batch. A photo that is already fine (a readable format, upright, within 1536px and 2 MB)
+  // goes to the model as it is; anything else is straightened, capped at 1536px and
   // saved as a JPEG, so the model always receives a format it reads and a sensible size. A photo
   // that can't be read is fatal to the whole batch by definition — there is nothing to generate
   // from — so it's reported as a per-variation error for each style rather than thrown, to

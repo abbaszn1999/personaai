@@ -23,8 +23,23 @@ const IMAGE_RETRY_DELAY_MS = 400;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 /** Rejects decompression bombs: a 12 MB PNG can describe a billion pixels. */
 const MAX_INPUT_PIXELS = 50_000_000;
-/** A reference picture needs detail, not poster size; larger only costs tokens and memory. */
+/** The longest side a garment is shrunk to when it has to be rewritten anyway. */
 const GARMENT_MAX_PX = 1600;
+/**
+ * The longest side a garment may have and still be sent exactly as the store serves it. Both image
+ * engines bill a picture the same whatever its size: the same render with garments at 1,600 px and
+ * at 2,800 x 3,725 px was billed the same tokens on Gemini (4,515 input) and on OpenAI (5,808 image
+ * input), December 2026. Shrinking was therefore only cost, and on a live server's one processor the
+ * costliest part of a render (0.7 s for ten 2,560 px photos). Beyond this, or beyond the byte cap, a
+ * picture is still shrunk, which keeps the request well within what either engine accepts.
+ */
+const GARMENT_PASS_MAX_PX = 4096;
+/**
+ * The formats asked for: the ones the model reads, so a picture can go on as it is. Asked for AVIF,
+ * Shopify's CDN sends AVIF, which the model does not read, and every garment then had to be decoded
+ * and re-encoded here, the most processor-heavy part of a render.
+ */
+const MODEL_READABLE_ACCEPT = "image/webp,image/jpeg,image/png,image/*;q=0.1";
 
 // libvips keeps decoded operations in a cache and spawns a thread per core by default. Renders
 // never reuse an input, so the cache is only memory held on a small instance, and a few threads
@@ -36,14 +51,66 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Fetches a public image, retrying once on a timeout, a network error or an unusable answer. */
-async function fetchWithRetry(url: string): Promise<Buffer | null> {
+/**
+ * How many pictures one server downloads from one host at a time. Renders run many at once (see
+ * render-gate.ts), each with up to ten garments, so a burst would otherwise open hundreds of new
+ * connections to one store's CDN in the same instant. On a Render server, 480 at once to
+ * cdn.shopify.com already timed out while connecting, and each timed-out garment fell back to its
+ * large original, which then had to be shrunk here. Kept to this many, connections stay open and
+ * are reused, and the rest wait their turn, which takes far less time than a timeout.
+ */
+export const MAX_DOWNLOADS_PER_HOST = 24;
+
+const hostSlots = new Map<string, { active: number; waiting: Array<() => void> }>();
+
+/** Runs `task` once one of the host's download places is free; the timeout starts with the task. */
+export async function withHostSlot<T>(url: string, task: () => Promise<T>): Promise<T> {
+  let host: string;
+  try {
+    host = new URL(url).host;
+  } catch {
+    return task();
+  }
+  let slots = hostSlots.get(host);
+  if (!slots) {
+    slots = { active: 0, waiting: [] };
+    hostSlots.set(host, slots);
+  }
+  if (slots.active < MAX_DOWNLOADS_PER_HOST) {
+    slots.active += 1;
+  } else {
+    // The place is handed over by the download that ends, so `active` stays put.
+    await new Promise<void>((resolve) => slots.waiting.push(resolve));
+  }
+  try {
+    return await task();
+  } finally {
+    const next = slots.waiting.shift();
+    if (next) next();
+    else {
+      slots.active -= 1;
+      if (slots.active === 0) hostSlots.delete(host);
+    }
+  }
+}
+
+/**
+ * Fetches a public image, retrying once on a timeout, a network error or an unusable answer.
+ * With a list, each attempt takes the next address (the last one repeats): a garment's ready-sized
+ * copy first, then its original, so a sized copy that fails costs no extra attempt.
+ */
+async function fetchWithRetry(urls: string | readonly string[]): Promise<Buffer | null> {
+  const candidates = typeof urls === "string" ? [urls] : urls;
   for (let attempt = 1; attempt <= IMAGE_FETCH_ATTEMPTS; attempt++) {
     try {
-      const fetched = await fetchPublicImage(url, {
-        maxBytes: MAX_IMAGE_BYTES,
-        timeoutMs: IMAGE_FETCH_TIMEOUT_MS,
-      });
+      const url = candidates[Math.min(attempt, candidates.length) - 1];
+      const fetched = await withHostSlot(url, () =>
+        fetchPublicImage(url, {
+          maxBytes: MAX_IMAGE_BYTES,
+          timeoutMs: IMAGE_FETCH_TIMEOUT_MS,
+          accept: MODEL_READABLE_ACCEPT,
+        }),
+      );
       if (fetched) return fetched.body;
     } catch {
       // A timeout, a reset connection, or a refused private address; the next attempt decides.
@@ -89,12 +156,41 @@ export async function readImageBytes(urlOrDataUrl: string): Promise<Buffer> {
 
 /**
  * The garment as the model will receive it. A picture the model reads as it is (JPEG, PNG or WebP,
- * upright, within the size cap, no transparency, an ordinary colour space) is passed on untouched,
- * which skips a decode and re-encode per garment. Anything else is rotated, shrunk to the cap and
- * saved as a JPEG.
+ * at most `GARMENT_PASS_MAX_PX` and the byte cap, an ordinary colour space, one frame) is passed on
+ * untouched, an EXIF rotation included: store product photos are not phone shots. Only a picture
+ * that would otherwise fail is shrunk to `GARMENT_MAX_PX` and saved as a JPEG.
  */
 function prepareGarment(source: Buffer): Promise<PreparedImage> {
-  return preparePhotoForAvatar(source, { maxSidePx: GARMENT_MAX_PX, maxInputPixels: MAX_INPUT_PIXELS });
+  return preparePhotoForAvatar(source, {
+    maxSidePx: GARMENT_MAX_PX,
+    passMaxSidePx: GARMENT_PASS_MAX_PX,
+    maxInputPixels: MAX_INPUT_PIXELS,
+    sendRotated: true,
+  });
+}
+
+/**
+ * The address of a Shopify product picture already brought within the garment cap, or null when the
+ * picture is not on Shopify's CDN. Shopify's CDN resizes on request and keeps the result: `width`
+ * and `height` together fit the picture inside that box with its proportions kept (nothing is
+ * cropped, so any `crop` is dropped) and never enlarge a smaller one. The model bills the same
+ * either way; the smaller copy is a third of the bytes to download, hold and send, and the render
+ * has nothing to shrink. Whatever comes back still goes through `prepareGarment`.
+ */
+export function shopifySizedGarmentUrl(imageUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(imageUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.hostname !== "cdn.shopify.com" || !url.pathname.startsWith("/s/files/")) {
+    return null;
+  }
+  url.searchParams.delete("crop");
+  url.searchParams.set("width", String(GARMENT_MAX_PX));
+  url.searchParams.set("height", String(GARMENT_MAX_PX));
+  return url.toString();
 }
 
 /**
@@ -103,13 +199,14 @@ function prepareGarment(source: Buffer): Promise<PreparedImage> {
  * The model is sent the bytes rather than the merchant's URL, because many storefronts block
  * hotlinking and the render's success should not depend on the merchant's CDN policy. The bytes are
  * only rewritten when they have to be (see `prepareGarment`): a store's own WebP or JPEG that is
- * already a sensible size goes through as it is, and anything oversized, rotated, transparent or in
+ * already a sensible size goes through as it is, and anything oversized or in
  * a format the model does not read becomes an upright JPEG, so the model sees the garment the way a
  * shopper does.
  *
- * The original is tried first, for detail. If the store's image host is down or slow, the copy
- * the widget already displayed (cached by the product-image proxy) is used instead, so a flaky
- * CDN costs resolution rather than the whole render.
+ * The store's own picture is tried first, for detail: on Shopify the copy its CDN has already sized
+ * to the cap (see `shopifySizedGarmentUrl`), then the original; elsewhere the original. If the
+ * store's image host is down or slow, the copy the widget already displayed (cached by the
+ * product-image proxy) is used instead, so a flaky CDN costs resolution rather than the whole render.
  */
 export async function loadGarmentReference(imageUrl: string): Promise<PreparedImage> {
   if (imageUrl.startsWith("data:")) {
@@ -121,7 +218,8 @@ export async function loadGarmentReference(imageUrl: string): Promise<PreparedIm
   }
 
   if (!isProductImageHostDown(imageUrl)) {
-    const original = await fetchWithRetry(imageUrl);
+    const sized = shopifySizedGarmentUrl(imageUrl);
+    const original = await fetchWithRetry(sized ? [sized, imageUrl] : imageUrl);
     if (original) {
       try {
         return await prepareGarment(original);

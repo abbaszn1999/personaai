@@ -69,8 +69,17 @@ export function createRenderGate(maxActive: number, maxWaitMs: number): RenderGa
   };
 }
 
-const DEFAULT_MAX_ACTIVE = 6;
-const DEFAULT_MAX_WAIT_MS = 30_000;
+/**
+ * Measured on a Render server the size of a production one (1 CPU, 2 GB), with the app's own render
+ * code and ten garments per render (December 2026): 96 renders arriving in the same second all
+ * finished within 16 s, using 0.05 s of processor each and peaking at 0.5 to 0.7 GB with Shopify
+ * and WooCommerce photos. The worst case, every garment a 2,560 px WordPress photo, peaked at about
+ * 1.4 GB. Most of a render is waiting on the image model, which costs neither. This holds because
+ * garments are not shrunk when they need not be, and downloads are limited per store host (see
+ * image-source.ts).
+ */
+const DEFAULT_MAX_ACTIVE = 96;
+const DEFAULT_MAX_WAIT_MS = 60_000;
 
 let shared: RenderGate | null = null;
 

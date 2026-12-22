@@ -1,6 +1,6 @@
 # Persona scalability audit
 
-First audit 12 December 2026, re-tested with 10 large stores on 14 December and again on 21 December, status brought up to date on 21 December 2026. This file holds the whole report and every issue found: the sprint's P0, P1 and P2 items, and the issues found along the way. The other files in this folder describe the work in detail:
+First audit 12 December 2026, re-tested with 10 large stores on 14 December and again on 21 December, status brought up to date on 22 December 2026. This file holds the whole report and every issue found: the sprint's P0, P1 and P2 items, and the issues found along the way. The other files in this folder describe the work in detail:
 
 | File | What it covers | Audit item |
 |---|---|---|
@@ -11,7 +11,7 @@ First audit 12 December 2026, re-tested with 10 large stores on 14 December and 
 
 New documents about this work go in this folder too.
 
-## Where things stand on 21 December 2026
+## Where things stand on 22 December 2026
 
 **Released to production**
 
@@ -23,6 +23,7 @@ New documents about this work go in this folder too.
 - 21 December: Step 5's search total reads only its sample of the store through an index, is kept for a minute between pages, and never fails the page: with 16 merchants searching "dress" at once on the 10-store data, none failed (42 of 48 before).
 - 21 December: every store's hourly sync reads only what changed (and everything once a day), after the side-by-side review ([CATALOG_SYNC.md](CATALOG_SYNC.md)). New stores start that way.
 - 21 December: six of the [issues found along the way](#other-issues-found-during-the-sprint) are fixed: 1 (made-up shopper tokens), 2 (the sync during a publish), 3 (a missing publish id), 4 (deleted products staying in Google), 6 (the test that failed on its own) and 7 (every store syncing at once).
+- 22 December: try-on takes 96 renders at once per server instead of 6, and a render waits up to 60 s for a place instead of 30 (`render-gate.ts`). Garment photos are sent as the store serves them up to 4,096 px (Google bills them the same as small ones), Shopify garments are fetched ready-sized, no store is asked for AVIF, and downloads are limited to 24 at a time per store: a render now costs the server 0.05 s of processor instead of up to 4.75 s. See [Try-on capacity](#try-on-capacity-22-december).
 - 21 December: the widget's store lookup is kept for 15 seconds on each server, and a nightly job (`run_nightly_upkeep`, 03:17 UTC) keeps a week of scheduled-job history, 200 days of widget visits and 30 days of the queue's archive.
 
 Also fixed along the way, outside the table, and live in production since 18 December at the latest:
@@ -294,8 +295,39 @@ Assumptions: each Persona user chats 6 turns and makes 2 try-on images in a 10-m
 1. **No shared rate limiter.** Without Redis, each server instance keeps its own limits, so 4 instances allow 4 times the intended rate per shopper and per store.
 2. **Every widget request looks up the store in the database** by its embed token, the 15-second heartbeat included, with no cache. Billing and store settings are already cached for 5 s; this lookup is not.
 3. **Heartbeat rows are never deleted.** Every visit leaves a row in live_sessions forever: about 300,000 new rows a month at 10 large stores. The heartbeat also keeps firing from background tabs.
-4. **Try-on capacity is fixed per server:** 6 renders at once per instance, 24 at most with 4 instances. At 11 s per render that is about 2 images a second for all stores together, and the Gemini daily image quota runs out before that.
+4. **Fixed 22 December, 96 renders at once per server ([Try-on capacity](#try-on-capacity-22-december)).** *Try-on capacity is fixed per server:* 6 renders at once per instance, 24 at most with 4 instances. At 11 s per render that is about 2 images a second for all stores together, and the Gemini daily image quota runs out before that.
 5. **Autoscaling stops at 4 instances** of 1 CPU and 2 GB, and the background worker runs inside those same instances.
+
+## Try-on capacity, 22 December
+
+Each server took 6 try-on renders at once (`src/lib/try-on/render-gate.ts`); the rest waited up to 30 s and were then refused as busy. It now takes 96, and a render waits up to 60 s for a place.
+
+**What a render costs a server.** Most of a render (about 11 s) is waiting on Google's image model, which costs no memory or processor. The cost is the pictures: the avatar and up to 10 garment photos are downloaded, held in memory and sent. Four things made that expensive, and all four are changed:
+
+- **Shopify sent AVIF.** The app asked stores for `image/avif` first, so Shopify's CDN answered in AVIF, which the model does not read: every Shopify garment, even a small one, was decoded and re-encoded on the server. Try-on fetches now ask only for WebP, JPEG and PNG.
+- **Large photos were shrunk to 1,600 px on every render.** Google bills a picture the same whatever its size: the same render with garments at 1,600 px and at 2,800 x 3,725 px was billed the same 4,515 input tokens (two real renders on Gemini, 22 December; the free token count gave 4,405 for 1,600, 2,560 and 3,725 px alike). OpenAI, the 'Fast' engine that Fashionista and Moustache Stores use, bills the same way: 5,808 image input tokens and 1,132 output tokens for both sizes (two real renders, 22 December). A garment the model reads as it is now goes as it is up to 4,096 px and 2 MB; an EXIF rotation included; only larger ones, and formats the engines do not read, are still rewritten. Nothing checks for transparency any more: that served the avatar backgrounds, which are gone (`GARMENT_PASS_MAX_PX` in `src/lib/try-on/image-source.ts`).
+- **Garments on Shopify's CDN are fetched ready-sized** with `width=1600&height=1600` (`shopifySizedGarmentUrl`): Shopify resizes and keeps the copy (whole picture, nothing cropped, never enlarged), a third of the bytes to download, hold and send. If that copy fails, the second attempt takes the original.
+- **Downloads are limited to 24 at a time per store host on each server** (`withHostSlot`). With 48 renders at once, 480 new connections to cdn.shopify.com in the same instant timed out while connecting, and each timed-out garment fell back to its large original and a shrink.
+
+A cache of shrunk photos on the server was considered and left out: with catalogs of 100,000 products, two shoppers rarely try on the same item close together.
+
+**Measured on Render**, on a temporary server the size of a production one (1 CPU, 2 GB, Frankfurt), with the app's own render code, Google's model faked at 11 s, ten garments per render, photos downloaded live from the stores unless noted. Time is until the last render of the burst finished; memory is the process's peak.
+
+| Renders arriving in the same second | Before: time | Before: memory | After: time | After: memory |
+|---|---|---|---|---|
+| Fashionista, 48 | 42.6 s, 8 of 48 failed | 755 MB | 13.3 s, none failed | 317 MB |
+| Fashionista, 96 | not run | | 15.3 s, none failed | 537 MB |
+| MoustacheGroup (up to 2,800 px), 6 | 39.4 s | 1,430 MB | 11.8 s | 194 MB |
+| MoustacheGroup, 48 | 86 s | 1,773 MB | 13.8 s | 401 MB |
+| MoustacheGroup, 96 | not run | | 15.7 s | 686 MB |
+| MoustacheGroup, 120 with the limit of 96 | not run | | 24.2 s, 24 waited, none refused | 663 MB |
+| WooCommerce store photos (served from memory), 96 | not run | | 15.0 s | 522 MB |
+| WordPress worst case: every garment 2,560 px (served from memory), 96 | not run | | 14.8 s | 1,382 MB |
+| Same, 120 with the limit of 96 | not run | | 23.3 s, 24 waited, none refused | 1,553 MB |
+
+- Processor per render fell from 0.9 to 4.75 s (before) to 0.04 to 0.06 s (after). Before, MoustacheGroup's photos alone could bring a server close to 2 GB at the old limit of 6.
+- **Why 96, and its margin.** Shopify and real WooCommerce photos stay under 0.7 GB at 96 at once. The worst case, 96 shoppers each trying on ten 2,560 px WordPress photos in the same second, peaked at 1.4 to 1.55 GB in the test process: that is the case to watch, since the live app adds its own 115 to 210 MB.
+- **Next ceilings:** Google's own limits on image requests (the Gemini Tier 3 request, P0), and the 4-server autoscale cap.
 
 ## The scalability sprint
 
@@ -319,7 +351,7 @@ P0 items are needed before marketing brings in large stores, P1 before about 10 
 | P1 | Queue product ids, not whole 13 KB products | Queue 10 to 100 times smaller | 1 day | Low | Not started |
 | P1 | Read full catalogs with Shopify's Bulk Operations export instead of page by page | Scan, publish and sync of 54,000 products in minutes instead of about 30 | 3 to 4 days | Low | Not started |
 | P1 | Hourly sync: rely on webhooks plus products changed since the last sync, spread stores across the hour | Hourly work stays small as stores grow | 2 days | Low | Released: every store reads only what changed since 21 December, after the side-by-side review ([CATALOG_SYNC.md](CATALOG_SYNC.md)); stores spread across the hour since 21 December |
-| P1 | Raise try-on capacity (a render queue or more renders per server) and Render autoscale above 4 servers | Fewer "busy" try-ons from 150 shoppers; room for traffic peaks | 1 to 2 days | Cost | Not started |
+| P1 | Raise try-on capacity (a render queue or more renders per server) and Render autoscale above 4 servers | Fewer "busy" try-ons from 150 shoppers; room for traffic peaks | 1 to 2 days | Cost | Try-on released 22 December: 96 renders at once per server instead of 6 ([Try-on capacity](#try-on-capacity-22-december)); autoscale above 4 servers not started |
 | P1 | Usage report from stored daily totals; cache the embed-token lookup; delete heartbeat rows older than a day; purge old job history and queue archive | The report stops timing out; tables stop growing without limit | 1 to 2 days | None | Released 21 December, changed: the embed-token lookup is kept 15 s per server; a nightly job trims job history to a week, heartbeat rows to 200 days (analytics reads up to 180) and the queue archive to 30 days. The usage report kept its query: indexed, and it never failed in the 21 December re-test (3.2 s at 40 merchants) |
 | P2 | Evaluate one ACS document per product with sizes as attributes, instead of one per size | About 10 times fewer documents: publish 10 times faster, far below Google's limits | 1 to 2 weeks with testing | High; size filtering in search must keep working | Not started |
 | P2 | First publish through ACS's Cloud Storage bulk import | A 50,000-product store goes live in minutes, not an hour | 3 to 5 days | Medium | Not started |

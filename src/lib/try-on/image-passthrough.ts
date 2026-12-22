@@ -31,7 +31,6 @@ export interface PreparedImage {
 interface Header {
   mimeType: string | null;
   rotated: boolean;
-  alpha: boolean;
   plainColour: boolean;
   animated: boolean;
   width: number;
@@ -44,7 +43,6 @@ async function readHeader(bytes: Buffer): Promise<Header> {
     mimeType: (meta.format && MIME_BY_FORMAT[meta.format]) || null,
     // EXIF orientation 1 (or none) means the picture is already upright.
     rotated: typeof meta.orientation === "number" && meta.orientation > 1,
-    alpha: Boolean(meta.hasAlpha),
     plainColour: !meta.space || PLAIN_COLOUR_SPACES.has(meta.space),
     animated: typeof meta.pages === "number" && meta.pages > 1,
     width: meta.width ?? 0,
@@ -65,11 +63,16 @@ export async function prepareAvatarForTryOn(bytes: Buffer): Promise<PreparedImag
 }
 
 export interface PhotoLimits {
+  /** The longest side a rewritten picture is brought down to. */
   maxSidePx?: number;
+  /** The longest side a picture may have and still be sent as it is; defaults to `maxSidePx`. */
+  passMaxSidePx?: number;
   maxBytes?: number;
   /** Refuses to decode a picture claiming more pixels than this (decompression bombs). Only the
    *  rewrite path decodes; the header check above it never does. */
   maxInputPixels?: number;
+  /** Sends a picture carrying an EXIF rotation as it is, instead of rewriting it upright. */
+  sendRotated?: boolean;
 }
 
 /**
@@ -77,22 +80,22 @@ export interface PhotoLimits {
  * creation, or a garment photo from a store (see image-source.ts, which sets its own limits). It can
  * be anything, so it is only sent as it is when
  * every check passes: a readable format, upright, no larger than the cap in either direction and in
- * bytes, no transparency, an ordinary colour space and a single frame. Anything else is rotated,
+ * bytes, an ordinary colour space and a single frame. Anything else is rotated,
  * resized to the cap and saved as a JPEG, which is what every photo went through before.
  */
 export async function preparePhotoForAvatar(bytes: Buffer, limits: PhotoLimits = {}): Promise<PreparedImage> {
   const maxSide = limits.maxSidePx ?? PHOTO_MAX_SIDE_PX;
+  const passMaxSide = Math.max(limits.passMaxSidePx ?? maxSide, maxSide);
   const maxBytes = limits.maxBytes ?? PHOTO_MAX_BYTES;
 
   const header = await readHeader(bytes);
   const fine =
     header.mimeType !== null &&
-    !header.rotated &&
-    !header.alpha &&
+    (limits.sendRotated || !header.rotated) &&
     header.plainColour &&
     !header.animated &&
     header.width > 0 &&
-    Math.max(header.width, header.height) <= maxSide &&
+    Math.max(header.width, header.height) <= passMaxSide &&
     bytes.length <= maxBytes;
   if (fine && header.mimeType) return { data: bytes, mimeType: header.mimeType };
 
