@@ -239,14 +239,28 @@ async function retailHeaders(projectId: string): Promise<{ token: string; header
   return { token: await getAcsAccessToken(), headers: chargeHeadersFor(projectId) };
 }
 
+/** A brand-new project answers "Caller does not have required permission to use project" for a minute
+ *  or two while Google hands its creator the project's rights. */
+function rightsNotYetGranted(error: unknown): boolean {
+  return error instanceof GoogleCallError && error.status === 403 && /permission to use project/i.test(error.body);
+}
+
 async function acceptTerms(row: AcsProjectRow): Promise<void> {
-  const { token, headers } = await retailHeaders(row.project_id);
-  await call("accept data terms", `${RETAIL_ALPHA}/projects/${row.project_id}/retailProject:acceptTerms`, {
-    method: "POST",
-    token,
-    headers,
-    body: {},
-  });
+  for (let attempt = 1; ; attempt++) {
+    const { token, headers } = await retailHeaders(row.project_id);
+    try {
+      await call("accept data terms", `${RETAIL_ALPHA}/projects/${row.project_id}/retailProject:acceptTerms`, {
+        method: "POST",
+        token,
+        headers,
+        body: {},
+      });
+      return;
+    } catch (error) {
+      if (!rightsNotYetGranted(error) || attempt >= ENROLL_ATTEMPTS) throw error;
+      await sleep(ENROLL_RETRY_MS);
+    }
+  }
 }
 
 async function enrollSearch(row: AcsProjectRow): Promise<void> {

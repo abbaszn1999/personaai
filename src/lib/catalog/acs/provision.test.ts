@@ -270,6 +270,22 @@ describe("store project preparation", () => {
     expect(calls.filter((call) => call === "POST enroll")).toHaveLength(3);
   });
 
+  it("tries accepting the terms again while Google is still handing the new project's rights over", async () => {
+    let refusals = 2;
+    routes.unshift({
+      method: "POST",
+      pattern: /acceptTerms$/,
+      answer: () =>
+        refusals-- > 0
+          ? { status: 403, body: { error: { message: "Caller does not have required permission to use project ps-x." } } }
+          : { body: {} },
+    });
+    const id = await startStoreProject();
+
+    expect(await advance(id)).toMatchObject({ status: "ready" });
+    expect(calls.filter((call) => call === "POST terms")).toHaveLength(3);
+  });
+
   it("drops the row of a project whose id belongs to someone else", async () => {
     routes.unshift(
       { method: "POST", pattern: /cloudresourcemanager\.googleapis\.com\/v3\/projects$/, answer: () => ({ status: 409, body: {} }) },
