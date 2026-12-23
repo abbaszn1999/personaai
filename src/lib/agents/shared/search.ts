@@ -19,15 +19,24 @@ export interface SearchOutcome {
 }
 
 /** Attribute fields ACS rejected as unknown (no product carries them yet), retried after a while.
- *  Global on purpose: every store shares one ACS catalog, so a field it does not know yet is
- *  unknown for all of them. */
-const unsupportedFields = new Map<string, number>();
+ *  Kept per store: each store can have a Google project of its own, whose catalog knows only the fields
+ *  its own products carry (a store with no shoes has no foot-length field), so a field unknown to one
+ *  store's catalog says nothing about another's. */
+const unsupportedFields = new Map<string, Map<string, number>>();
 const UNSUPPORTED_FIELD_TTL_MS = 10 * 60_000;
 
-function currentUnsupportedFields(): Set<string> {
+function currentUnsupportedFields(connectionId: string): Set<string> {
+  const fields = unsupportedFields.get(connectionId);
+  if (!fields) return new Set();
   const now = Date.now();
-  for (const [field, expires] of unsupportedFields) if (expires <= now) unsupportedFields.delete(field);
-  return new Set(unsupportedFields.keys());
+  for (const [field, expires] of fields) if (expires <= now) fields.delete(field);
+  return new Set(fields.keys());
+}
+
+function markUnsupported(connectionId: string, field: string): void {
+  const fields = unsupportedFields.get(connectionId) ?? new Map<string, number>();
+  fields.set(field, Date.now() + UNSUPPORTED_FIELD_TTL_MS);
+  unsupportedFields.set(connectionId, fields);
 }
 
 function unsupportedField(error: unknown): string | null {
@@ -87,7 +96,7 @@ export async function searchCatalog(
 
   const run = async (text: string) => {
     for (;;) {
-      const unsupported = currentUnsupportedFields();
+      const unsupported = currentUnsupportedFields(connectionId);
       const filter = filterWith(unsupported);
       if (filter === null) return { filter: toAcsFilter(spec, connectionId), response: null };
       try {
@@ -107,7 +116,7 @@ export async function searchCatalog(
         // already have learned it, and one that did not name it would loop.
         const field = unsupportedField(error);
         if (!field || !filter.includes(field)) throw error;
-        unsupportedFields.set(field, Date.now() + UNSUPPORTED_FIELD_TTL_MS);
+        markUnsupported(connectionId, field);
       }
     }
   };

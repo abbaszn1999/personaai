@@ -158,6 +158,24 @@ describe("searchCatalog", () => {
     await expect(first).resolves.toMatchObject({ candidates: [] });
   });
 
+  it("keeps a field one store's catalog does not know from weakening another store's search", async () => {
+    const otherStore = {
+      ...fitted,
+      connection: { id: "22222222-2222-2222-2222-222222222222" },
+    } as AgentContext;
+    acs.searchProducts
+      .mockRejectedValueOnce(new acs.AcsApiError(400, 'Unsupported field \\"attributes.fit_chest_cm\\" on \\":\\" operator.'))
+      .mockResolvedValue({ results: [] });
+
+    // The first store's catalog has no chest field yet: its search goes again without the tops fit.
+    await searchCatalog(otherStore, { ...spec, paths: ["men"] }, "", 10);
+    expect(acs.searchProducts.mock.calls[1][0].extraFilter).not.toContain('"tops"');
+
+    // Another store, on its own catalog, still searches with it.
+    await searchCatalog(fitted, { ...spec, paths: ["men"] }, "", 10);
+    expect(acs.searchProducts.mock.calls[2][0].extraFilter).toContain('"tops"');
+  });
+
   it("never searches without a store or a mapped scope", async () => {
     expect((await searchCatalog({ ...ctx, categoryScope: [] }, spec, "", 10)).candidates).toEqual([]);
     expect(acs.searchProducts).not.toHaveBeenCalled();
