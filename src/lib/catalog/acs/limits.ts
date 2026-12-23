@@ -4,6 +4,10 @@ import { GoogleAuth } from "google-auth-library";
  * Reads a store project's search limit and how close its busiest minute came to it, for the limit
  * watcher and the admin panel, and asks Google for more. Uses the provisioner login, which owns every
  * project it created. Every read answers null rather than throwing: the watcher records what it could.
+ *
+ * Monitoring refuses a call billed to a project without a payment account, as the control project is,
+ * so the busiest-minute reading is billed to the store's own project. Preparation switches Monitoring
+ * on there.
  */
 
 const QUOTAS = "https://cloudquotas.googleapis.com/v1";
@@ -30,10 +34,13 @@ export function resetLimitsAuthForTests(): void {
   auth = null;
 }
 
-async function getJson<T>(url: string): Promise<T | null> {
+/** `billTo` names the project the call is billed to; without it, the login's own (the control project). */
+async function getJson<T>(url: string, billTo?: string): Promise<T | null> {
   const bearer = await token();
   if (!bearer) return null;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(60_000) });
+  const headers: Record<string, string> = { Authorization: `Bearer ${bearer}` };
+  if (billTo) headers["x-goog-user-project"] = billTo;
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(60_000) });
   if (!res.ok) {
     console.warn("[acs/limits]", res.status, url.split("?")[0], (await res.text()).slice(0, 200));
     return null;
@@ -67,6 +74,7 @@ export async function readBusiestSearchMinute(projectId: string, hours = 24): Pr
   });
   const series = await getJson<{ timeSeries?: Array<{ points?: Array<{ value?: { int64Value?: string; doubleValue?: number } }> }> }>(
     `${MONITORING}/projects/${projectId}/timeSeries?${params}`,
+    projectId,
   );
   if (!series) return null;
   let busiest = 0;

@@ -197,7 +197,7 @@ describe("store project preparation", () => {
     expect(row(id)).toMatchObject({ status: "ready", project_number: "123456", search_quota_requested: 1_000 });
   });
 
-  it("creates the project in the stores' folder and links it to the stores' billing account", async () => {
+  it("creates the project in the stores' folder, links it to the stores' billing account, and switches on search and Monitoring", async () => {
     const bodies: Record<string, unknown> = {};
     routes = routes.map((route) => ({
       ...route,
@@ -211,8 +211,10 @@ describe("store project preparation", () => {
 
     const create = Object.entries(bodies).find(([source]) => source.includes("cloudresourcemanager"))?.[1];
     const billing = Object.entries(bodies).find(([source]) => source.includes("cloudbilling"))?.[1];
+    const services = Object.entries(bodies).find(([source]) => source.includes("batchEnable"))?.[1];
     expect(create).toEqual({ projectId: id, displayName: "Persona store", parent: "folders/154914583340" });
     expect(billing).toEqual({ billingAccountName: "billingAccounts/AAAAAA-BBBBBB-CCCCCC" });
+    expect(services).toEqual({ serviceIds: ["retail.googleapis.com", "monitoring.googleapis.com"] });
   });
 
   it("stops at a full billing account and says so, for a person to raise", async () => {

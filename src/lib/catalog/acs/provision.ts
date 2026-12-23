@@ -229,12 +229,13 @@ async function linkBilling(row: AcsProjectRow): Promise<void> {
   }
 }
 
+/** Search, and Monitoring for the limit watcher, whose readings are billed to the store's own project. */
 async function enableServices(row: AcsProjectRow): Promise<void> {
   const token = await provisionerToken();
   const operation = await call<Operation>("switch on search", `${SERVICE_USAGE}/projects/${row.project_id}/services:batchEnable`, {
     method: "POST",
     token,
-    body: { serviceIds: ["retail.googleapis.com"] },
+    body: { serviceIds: ["retail.googleapis.com", "monitoring.googleapis.com"] },
   });
   await waitForOperation(SERVICE_USAGE, operation, token, "switch on search", 300_000);
 }
