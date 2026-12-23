@@ -14,7 +14,8 @@ import { collectWaitingSizingRuns } from "@/lib/sizing/jobs";
 import { JOB_TASKS, jobKey, jobLimits, type Job } from "./kinds";
 import { publishPerStore, type WorkflowsTarget } from "./mode";
 import { startTaskRun } from "./render-api";
-import { STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS } from "./schedule";
+import { ACS_STOCK_JOB, ACS_STOCK_SECONDS, STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS } from "./schedule";
+import { provisioningConfigured } from "@/lib/catalog/acs/stock";
 
 /** How long a run may take to report for work before the job is given to another machine. */
 export const START_LEASE_SECONDS = 300;
@@ -118,11 +119,12 @@ async function duePublishJobs(depth: number): Promise<Job[]> {
 }
 
 async function listScheduledJobs(): Promise<Job[]> {
-  const [stores, synced, upkeep, repairDue] = await Promise.all([
+  const [stores, synced, upkeep, repairDue, stock] = await Promise.all([
     listSyncableStoreIds(),
     lastScheduledClaims(`${STORE_SYNC_JOB}:`),
     lastScheduledClaims(UPKEEP_JOB),
     mirrorRepairDue(),
+    provisioningConfigured() ? lastScheduledClaims(ACS_STOCK_JOB) : Promise.resolve(null),
   ]);
   const jobs: Job[] = [];
   if (synced) {
@@ -136,5 +138,6 @@ async function listScheduledJobs(): Promise<Job[]> {
   }
   if (repairDue) jobs.push({ kind: "repair", subject: "" });
   if (upkeep && Date.now() - (upkeep.get(UPKEEP_JOB) ?? 0) >= UPKEEP_SECONDS * 1000) jobs.push({ kind: "upkeep", subject: "" });
+  if (stock && Date.now() - (stock.get(ACS_STOCK_JOB) ?? 0) >= ACS_STOCK_SECONDS * 1000) jobs.push({ kind: "stock", subject: "" });
   return jobs;
 }

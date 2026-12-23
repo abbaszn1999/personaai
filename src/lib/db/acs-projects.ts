@@ -194,6 +194,22 @@ export async function recordStepFailure(projectId: string, step: string, reason:
   return failures;
 }
 
+/** Puts a failed project back to preparing, keeping every step it already did, so the next run carries on
+ *  from where it failed: after a person raised the Google limit that stopped it, say. */
+export async function retryFailedProject(projectId: string): Promise<boolean> {
+  const current = await getAcsProject(projectId);
+  if (!current || current.status !== "failed") return false;
+  const { failures: _failures, ...steps } = current.setup_steps;
+  void _failures;
+  const { error } = await db
+    .from("acs_projects")
+    .update({ status: current.connection_id ? "wiping" : "preparing", setup_steps: steps })
+    .eq("project_id", projectId)
+    .eq("status", "failed");
+  if (error) throw new AcsProjectsError("retryFailedProject", error);
+  return true;
+}
+
 /** Drops a project row that never became a Google project (its id was taken, say). */
 export async function deleteUnusedProjectRow(projectId: string): Promise<void> {
   const { error } = await db

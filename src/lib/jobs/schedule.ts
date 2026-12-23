@@ -25,3 +25,6 @@ export function storeSyncSlotAt(connectionId: string, now: number): number {
 }
 export const UPKEEP_JOB = "catalog-upkeep";
 export const UPKEEP_SECONDS = 60 * 60;
+/** The stores' Google projects: prepared, emptied and watched every ten minutes (`acs/stock.ts`). */
+export const ACS_STOCK_JOB = "acs-stock";
+export const ACS_STOCK_SECONDS = 10 * 60;

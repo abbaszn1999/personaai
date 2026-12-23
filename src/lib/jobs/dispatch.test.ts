@@ -136,6 +136,20 @@ describe("dispatchBackgroundJobs", () => {
       expect(started()).toEqual(["publish-queue:"]);
     });
 
+    it("runs the stock keeper every ten minutes once the provisioner is set up", async () => {
+      process.env.ACS_PROVISIONER_CLIENT_EMAIL = "p@control.iam.gserviceaccount.com";
+      process.env.ACS_PROVISIONER_PRIVATE_KEY = "key";
+      process.env.ACS_BILLING_ACCOUNT_ID = "B";
+      lastScheduledClaims.mockImplementation(async (prefix) =>
+        new Map([[prefix, prefix === "acs-stock" ? Date.now() - 11 * 60_000 : Date.now()]]),
+      );
+      await dispatchBackgroundJobs(target);
+      expect(started()).toEqual(["acs-stock:"]);
+      delete process.env.ACS_PROVISIONER_CLIENT_EMAIL;
+      delete process.env.ACS_PROVISIONER_PRIVATE_KEY;
+      delete process.env.ACS_BILLING_ACCOUNT_ID;
+    });
+
     it("still concludes runs whose queue is empty with the job for every store", async () => {
       hasRunsToSettle.mockResolvedValue(true);
       await dispatchBackgroundJobs(target);

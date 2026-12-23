@@ -8,6 +8,8 @@ import { drainCatalogQueue, settleFinishedRuns } from "./process-queue";
 import { runCmsColumnDiscoveryPass } from "./discover-cms-columns";
 import { runSetupResetCleanupPass } from "./start-from-scratch";
 import { MIRROR_REPAIR_JOB, MIRROR_REPAIR_LEASE_SECONDS, runMirrorRepairPass } from "./acs/mirror-repair";
+import { provisioningConfigured, runAcsStock } from "./acs/stock";
+import { ACS_STOCK_JOB, ACS_STOCK_SECONDS } from "@/lib/jobs/schedule";
 import { RECONCILE_EVERY_SECONDS, RECONCILE_JOB, runCatalogReconcilePass } from "./reconcile";
 
 /** Gap between idle polls. Short enough that saving a category selection feels like it starts
@@ -53,6 +55,8 @@ let reconcilePass: Promise<unknown> | null = null;
 let nextReconcileCheck = 0;
 let repairPass: Promise<unknown> | null = null;
 let nextRepairCheck = 0;
+let stockPass: Promise<unknown> | null = null;
+let nextStockCheck = 0;
 
 export function startCatalogWorker(): void {
   // Dev server module reloads re-run the startup hook; a second loop would double every
@@ -141,6 +145,21 @@ export async function runCatalogTick(): Promise<number> {
       .catch((err) => console.error("[catalog worker] mirror repair pass failed", err))
       .finally(() => {
         repairPass = null;
+      });
+  }
+
+  // The stores' Google projects: emptied, prepared and watched every ten minutes, once stores can have
+  // projects of their own. Beside the loop: preparing one waits on Google for minutes.
+  if (!stockPass && provisioningConfigured() && Date.now() >= nextStockCheck) {
+    nextStockCheck = Date.now() + RECONCILE_CHECK_MS;
+    stockPass = claimScheduledJob(ACS_STOCK_JOB, ACS_STOCK_SECONDS)
+      .then((claimed) => (claimed ? runAcsStock() : null))
+      .then((report) => {
+        if (report) console.log(`[catalog worker] stock ${JSON.stringify(report)}`);
+      })
+      .catch((err) => console.error("[catalog worker] stock pass failed", err))
+      .finally(() => {
+        stockPass = null;
       });
   }
 

@@ -8,6 +8,8 @@ import { publishJobLimit, storeJobLimit } from "./mode";
  *   to it. Once stores have projects of their own, one job per store (its subject), several at once.
  * - `setup`, `columns`, `backfill`, `sync`: one store each, several at once.
  * - `reset`, `repair`, `upkeep`: passes over the shared catalog or every store, one of each.
+ * - `stock`: the stores' Google projects (`acs/stock.ts`): empties the ones stores left, prepares new
+ *   ones, watches their search limits. One at a time.
  */
 export const JOB_TASKS = {
   publish: "publish-queue",
@@ -18,6 +20,7 @@ export const JOB_TASKS = {
   reset: "setup-reset",
   repair: "mirror-repair",
   upkeep: "upkeep",
+  stock: "acs-stock",
 } as const;
 
 export type JobKind = keyof typeof JOB_TASKS;
@@ -54,6 +57,7 @@ export function jobLimits(kind: JobKind): JobLimits {
     case "reset":
     case "repair":
     case "upkeep":
-      return { lane: "shared", kindLimit: 1, laneLimit: 3 };
+    case "stock":
+      return { lane: "shared", kindLimit: 1, laneLimit: 4 };
   }
 }

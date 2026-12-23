@@ -407,6 +407,45 @@ function errorText(error: unknown): string {
 }
 
 /**
+ * Empties a project whose store left, and puts it back in stock (`wiping` to `ready`). Every product is
+ * deleted at once, and every shopper event too: the next store starts with nothing of this one's. The
+ * products are waited for; the events Google may take longer to delete, and nothing reads them.
+ *
+ * The project is reused rather than deleted: a deleted project still counts against the organization's
+ * limit for 30 days. Its catalog settings, search switch and search limit all stay.
+ */
+export async function wipeStoreProject(projectId: string): Promise<void> {
+  const row = await getAcsProject(projectId);
+  if (!row || row.status !== "wiping") return;
+  const config = acsConfigFor(projectId);
+  const { token, headers } = await retailHeaders(projectId);
+
+  const purge = await call<Operation>("delete every product", `${RETAIL}/${branchPath(config)}/products:purge`, {
+    method: "POST",
+    token,
+    headers,
+    body: { filter: "*", force: true },
+  });
+  let current = purge;
+  const deadline = Date.now() + 10 * 60_000;
+  while (!current.done) {
+    if (!current.name || Date.now() > deadline) throw new Error("delete every product: still running");
+    await sleep(5_000);
+    current = await call<Operation>("delete every product", `${RETAIL}/${current.name}`, { method: "GET", ...(await retailHeaders(projectId)) });
+  }
+  if (current.error) throw new Error(`delete every product: ${current.error.message ?? "failed"}`);
+
+  await call("delete every shopper event", `${RETAIL}/projects/${projectId}/locations/global/catalogs/default_catalog/userEvents:purge`, {
+    method: "POST",
+    token,
+    headers,
+    body: { filter: `eventTime > "2000-01-01T00:00:00Z" eventTime < "${new Date().toISOString()}"`, force: true },
+  });
+
+  await markProjectReady(projectId);
+}
+
+/**
  * Takes one project as far as it goes now. Returns where it stopped: `ready`, still `preparing` (a step
  * to retry, or a catalog not settled yet), or `failed` (a limit only a person can raise, or a step that
  * kept failing).

@@ -67,7 +67,14 @@ vi.mock("google-auth-library", () => ({
   },
 }));
 
-import { AcsLimitError, advanceStoreProject, newProjectId, resetProvisionerForTests, startStoreProject } from "./provision";
+import {
+  AcsLimitError,
+  advanceStoreProject,
+  newProjectId,
+  resetProvisionerForTests,
+  startStoreProject,
+  wipeStoreProject,
+} from "./provision";
 
 /** Google, simulated: the first matching route answers. Every call is logged as "METHOD what". */
 type Route = { method: string; pattern: RegExp; answer: (body: unknown) => { status?: number; body?: unknown } };
@@ -304,6 +311,29 @@ describe("store project preparation", () => {
     for (let run = 1; run < 8; run++) expect(await advance(id)).toMatchObject({ status: "preparing", step: "terms" });
     expect(await advance(id)).toMatchObject({ status: "failed", step: "terms" });
     expect(row(id).status).toBe("failed");
+  });
+
+  it("empties a project whose store left, products and shopper events, and puts it back in stock", async () => {
+    const bodies: Record<string, unknown> = {};
+    routes.unshift(
+      { method: "POST", pattern: /\/products:purge$/, answer: (body) => ((bodies.products = body), { body: { name: "op", done: true } }) },
+      { method: "POST", pattern: /\/userEvents:purge$/, answer: (body) => ((bodies.events = body), { body: { name: "op2", done: false } }) },
+    );
+    const id = await startStoreProject();
+    rows.set(id, { ...row(id), status: "wiping", setup_steps: { settled: "now" } });
+
+    await wipeStoreProject(id);
+
+    expect(bodies.products).toEqual({ filter: "*", force: true });
+    expect(bodies.events).toMatchObject({ force: true, filter: expect.stringMatching(/^eventTime > "2000-01-01T00:00:00Z" eventTime < "/) });
+    expect(row(id).status).toBe("ready");
+  });
+
+  it("leaves a project that is not being wiped alone", async () => {
+    const id = await startStoreProject();
+    await wipeStoreProject(id);
+    expect(calls).toEqual([]);
+    expect(row(id).status).toBe("preparing");
   });
 
   it("skips asking for a higher search limit when no contact address is set", async () => {

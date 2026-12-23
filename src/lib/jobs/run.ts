@@ -13,7 +13,8 @@ import { getStoreConnectionById } from "@/lib/db/store-connections";
 import { settleBackgroundWork } from "@/lib/runtime/background-work";
 import { claimAndAdvanceSizingRun } from "@/lib/sizing/jobs";
 import { jobKey, type Job } from "./kinds";
-import { STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS, storeSyncSlotAt } from "./schedule";
+import { ACS_STOCK_JOB, ACS_STOCK_SECONDS, STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS, storeSyncSlotAt } from "./schedule";
+import { runAcsStock } from "@/lib/catalog/acs/stock";
 
 /** How long a machine that stopped reporting keeps its job. Several heartbeats, so a slow database
  *  does not cost a healthy machine its job. */
@@ -83,6 +84,12 @@ async function perform(job: Job, restarted: boolean): Promise<void> {
       return;
     case "upkeep":
       if (await claimScheduledJob(UPKEEP_JOB, UPKEEP_SECONDS)) await runCatalogUpkeep();
+      return;
+    case "stock":
+      if (await claimScheduledJob(ACS_STOCK_JOB, ACS_STOCK_SECONDS)) {
+        const report = await runAcsStock();
+        if (report) console.log(`[jobs] stock: ${JSON.stringify(report)}`);
+      }
       return;
   }
 }
