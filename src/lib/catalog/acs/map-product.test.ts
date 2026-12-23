@@ -751,8 +751,8 @@ describe("buildVariantAcsProducts", () => {
       searchable: false,
       indexable: true,
     });
-    // What lets a webhook delete/category-deselection find every child of a PRIMARY by a plain
-    // attribute filter (`getAcsVariantIds`) without reconstructing each variant's own external id.
+    // Names the PRIMARY each variant belongs to (variants themselves are found by
+    // `primary_product_id`, see `getAcsVariantIds`).
     expect(variants[0].attributes?.primary_external_id).toEqual({
       text: ["123"],
       searchable: false,

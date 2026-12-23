@@ -41,7 +41,7 @@ const REQUIRED_ATTRIBUTES: RequiredAttribute[] = [
   { name: "garment_subcategory", purpose: "garment-slot filters (filter-expression.ts)" },
   { name: "product_group_id", purpose: "variant lookups (getProductGroup)" },
   { name: "sku", purpose: "exact-match product lookups (support tooling)" },
-  { name: "primary_external_id", purpose: "finding a product's VARIANT children (getAcsVariantIds)" },
+  { name: "primary_external_id", purpose: "the product a VARIANT belongs to (getAcsVariantIds lists them by primary_product_id)" },
   {
     name: "persona_publish_id",
     purpose: "retiring products a later publish no longer writes",

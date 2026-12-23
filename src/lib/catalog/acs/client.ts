@@ -466,13 +466,15 @@ export async function deleteProduct(acsProductId: string): Promise<boolean> {
  */
 export async function listProducts(
   pageToken?: string,
-  options: { readMask?: string; config?: AcsConfig } = {},
+  options: { readMask?: string; filter?: string; config?: AcsConfig } = {},
 ): Promise<AcsListProductsResponse> {
   const config = options.config ?? getAcsConfig();
   // ProductService otherwise applies a narrow default read mask that omits type, parent,
   // availability and custom attributes, so the default here is everything. A caller that knows
   // exactly which fields it reads (the Stage 5 mirror) can name them and page less data.
   const params = new URLSearchParams({ pageSize: "1000", readMask: options.readMask ?? "*" });
+  // ProductService's own filter, not search's: `primary_product_id = "<id>"` lists a product's variants.
+  if (options.filter) params.set("filter", options.filter);
   if (pageToken) params.set("pageToken", pageToken);
   return acsFetch<AcsListProductsResponse>(`${branchPath(config)}/products?${params}`, { method: "GET" }, { project: config.projectId });
 }

@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AcsProduct } from "./types";
 import * as client from "./client";
 import * as mirror from "./mirror";
+import * as routing from "./routing";
+import { acsConfigFor } from "./config";
 import {
   deactivateAcsCatalogForRemapping,
   deleteAllAcsProductsForConnection,
@@ -442,26 +444,57 @@ describe("getAcsVariantIds", () => {
     vi.restoreAllMocks();
   });
 
-  it("finds a product's VARIANT children by primary_external_id, scoped to this merchant", async () => {
-    const searchSpy = vi.spyOn(client, "searchProductsRaw").mockResolvedValue({
-      results: [
-        { id: `${CONNECTION_ID}_27770::v1`, product: product() },
-        { id: `${CONNECTION_ID}_27770::v2`, product: product() },
-      ],
-    });
+  it("lists a product's VARIANT children from Google's product list by parent, never by search", async () => {
+    // Search answers with products, never their variants: asking it for the children found the product itself.
+    const searchSpy = vi.spyOn(client, "searchProductsRaw");
+    const listSpy = vi
+      .spyOn(client, "listProducts")
+      .mockResolvedValueOnce({ products: [product({ id: `${CONNECTION_ID}_27770::v1` })], nextPageToken: "page-2" })
+      .mockResolvedValueOnce({ products: [product({ id: `${CONNECTION_ID}_27770::v2` })] });
 
     const ids = await getAcsVariantIds(CONNECTION_ID, "27770");
 
     expect(ids).toEqual([`${CONNECTION_ID}_27770::v1`, `${CONNECTION_ID}_27770::v2`]);
-    const [filter] = searchSpy.mock.calls[0];
-    expect(filter).toContain(`merchant_id: ANY("${CONNECTION_ID}")`);
-    expect(filter).toContain('attributes.primary_external_id: ANY("27770")');
+    expect(listSpy).toHaveBeenNthCalledWith(1, undefined, { readMask: "id", filter: `primary_product_id = "${CONNECTION_ID}_27770"` });
+    expect(listSpy).toHaveBeenNthCalledWith(2, "page-2", { readMask: "id", filter: `primary_product_id = "${CONNECTION_ID}_27770"` });
+    expect(searchSpy).not.toHaveBeenCalled();
+  });
+
+  it("never returns the product itself or a record of another store", async () => {
+    vi.spyOn(client, "listProducts").mockResolvedValue({
+      products: [
+        product({ id: `${CONNECTION_ID}_27770` }),
+        product({ id: `${CONNECTION_ID}_27770::v1` }),
+        product({ id: "22222222-2222-2222-2222-222222222222_27770::v1" }),
+      ],
+    });
+
+    await expect(getAcsVariantIds(CONNECTION_ID, "27770")).resolves.toEqual([`${CONNECTION_ID}_27770::v1`]);
+  });
+
+  it("escapes the product id inside the filter", async () => {
+    const listSpy = vi.spyOn(client, "listProducts").mockResolvedValue({ products: [] });
+
+    await getAcsVariantIds(CONNECTION_ID, 'gid://shopify/Product/1"2');
+
+    expect(listSpy.mock.calls[0][1]).toEqual({
+      readMask: "id",
+      filter: `primary_product_id = "${CONNECTION_ID}_gid://shopify/Product/1\\"2"`,
+    });
   });
 
   it("returns nothing for a product with no VARIANT children", async () => {
-    vi.spyOn(client, "searchProductsRaw").mockResolvedValue({ results: [] });
+    vi.spyOn(client, "listProducts").mockResolvedValue({ products: [] });
 
     await expect(getAcsVariantIds(CONNECTION_ID, "27770")).resolves.toEqual([]);
+  });
+
+  it("lists them in the store's own project once it serves from it", async () => {
+    vi.spyOn(routing, "acsWalkConfig").mockResolvedValue(acsConfigFor("ps-own"));
+    const listSpy = vi.spyOn(client, "listProducts").mockResolvedValue({ products: [product({ id: `${CONNECTION_ID}_27770::v1` })] });
+
+    await expect(getAcsVariantIds(CONNECTION_ID, "27770")).resolves.toEqual([`${CONNECTION_ID}_27770::v1`]);
+    expect(listSpy.mock.calls[0][1]?.config?.projectId).toBe("ps-own");
   });
 });
 
@@ -478,9 +511,7 @@ describe("markAcsProductOutOfStockIfExists", () => {
 
   it("marks the parent and every VARIANT child out of stock when the parent exists", async () => {
     vi.spyOn(client, "getProduct").mockResolvedValue(product({ id: `${CONNECTION_ID}_27770` }));
-    vi.spyOn(client, "searchProductsRaw").mockResolvedValue({
-      results: [{ id: `${CONNECTION_ID}_27770::v1`, product: product() }],
-    });
+    vi.spyOn(client, "listProducts").mockResolvedValue({ products: [product({ id: `${CONNECTION_ID}_27770::v1` })] });
     const markSpy = vi.spyOn(client, "markOutOfStock").mockResolvedValue(undefined);
 
     await expect(markAcsProductOutOfStockIfExists(CONNECTION_ID, "27770")).resolves.toBe(true);
@@ -491,12 +522,12 @@ describe("markAcsProductOutOfStockIfExists", () => {
 
   it("does nothing for a product that was never indexed, rather than throwing on a 404", async () => {
     vi.spyOn(client, "getProduct").mockResolvedValue(null);
-    const searchSpy = vi.spyOn(client, "searchProductsRaw");
+    const listSpy = vi.spyOn(client, "listProducts");
     const markSpy = vi.spyOn(client, "markOutOfStock");
 
     await expect(markAcsProductOutOfStockIfExists(CONNECTION_ID, "missing")).resolves.toBe(false);
 
-    expect(searchSpy).not.toHaveBeenCalled();
+    expect(listSpy).not.toHaveBeenCalled();
     expect(markSpy).not.toHaveBeenCalled();
   });
 });

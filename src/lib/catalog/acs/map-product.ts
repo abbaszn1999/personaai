@@ -978,9 +978,9 @@ export function buildVariantAcsProducts(input: MapProductInput, primary: AcsProd
         searchable: false,
         indexable: true,
       }),
-      // What lets `catalog-reads.ts` find and downgrade a product's variant children by a plain
-      // filter clause when only the parent's externalId is known (a webhook delete, a category
-      // deselection) — see `getAcsVariantIds`.
+      // The product this variant belongs to, as the store names it. Not how a product's variants are
+      // found: search answers with products, never variants, so `getAcsVariantIds` lists them by
+      // Google's own parent field instead.
       primary_external_id: textAttribute(raw.externalId, { searchable: false, indexable: true }),
       ...sizingAttributes(input.sizing, buckets.sizes),
       ...publishIdAttribute(input.publishId),
