@@ -10,9 +10,13 @@
  * Destructive and unguarded by design — pass the id explicitly:
  *
  *   npm run acs:purge -- <connectionId>
+ *
+ * It deletes from wherever the store's products are written: the shared project, its own project, or
+ * both while it is moving. A store that left its own project needs nothing from here: the stock keeper
+ * empties that project in one go.
  */
 import { deleteAllAcsProductsForConnection } from "@/lib/catalog/acs/catalog-reads";
-import { getAcsConfig } from "@/lib/catalog/acs/config";
+import { acsWriteConfigs } from "@/lib/catalog/acs/routing";
 
 async function main() {
   const connectionId = process.argv[2];
@@ -20,8 +24,8 @@ async function main() {
     throw new Error("Usage: npm run acs:purge -- <connectionId>");
   }
 
-  const config = getAcsConfig();
-  console.log(`Purging products for ${connectionId} from ${config.projectId}/${config.catalogId}...`);
+  const projects = (await acsWriteConfigs(connectionId)).map((config) => config.projectId).join(" and ");
+  console.log(`Purging products for ${connectionId} from ${projects}...`);
 
   const deleted = await deleteAllAcsProductsForConnection(connectionId);
   console.log(`Deleted ${deleted} product(s).`);
