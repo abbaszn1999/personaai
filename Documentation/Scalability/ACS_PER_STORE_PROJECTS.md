@@ -1,0 +1,379 @@
+# One Google search project per store: the plan
+
+Written 23 December 2026. Owner's decision: every store gets its own Google Cloud project for AI Commerce
+Search (ACS). Nothing is shared between stores: not the products, not the limits, not Google's learning and
+not the cost. This replaces today's set-up, where every store sits in one shared project and is kept apart
+only by a store filter on each search.
+
+Why: every Google limit is per project. In one shared project, one busy store uses up the searches and the
+publishing speed of all the others, and 4 million products is a ceiling for the whole business. With one
+project per store, every store has its own 300 searches a minute (raised on request), 100 publishes a
+minute and 4 million products, and each new store brings its own.
+
+The research behind this is in `reports/Google Cloud limits for Persona growth.md`. That report recommends
+shared "pool" projects; the owner chose one project per store instead.
+
+## What is already done
+
+All of this is in the new Google organization and changes nothing live.
+
+| Done | Details |
+|---|---|
+| Organization **autommerce.com** (ID 840901614419) | Cloud Identity Free, no cost. The owner's Gmail is Organization Administrator, Project Creator, Organization Policy Administrator, Billing Account Creator and Cloud Quotas Viewer. Login for the organization itself: admin@autommerce.com |
+| Organization rules loosened where needed | Outside accounts may be added (needed for the Gmail). Key files for robot logins are allowed only in the control project |
+| **Control project** `autommerce-persona-control` | Not billed. Holds the robot login that creates store projects, `persona-provisioner`. Its key file is on the owner's computer only, at `C:\Users\hasso\.persona-keys\` |
+| **Folder `persona-stores`** (ID 154914583340) | Where client store projects are created. `ACS_STORES_FOLDER_ID` |
+| **App login** `persona-runtime@autommerce-persona-control.iam.gserviceaccount.com` | Search and publish rights (Retail Admin) and the right to charge each project (Service Usage Consumer) on the folder, so it reaches every store project in it and nothing else. Its key file is next to the provisioner's, for Render's settings at release |
+| **Test store project** `autommerce-store-test-1` | Created by the robot itself. On payment account "My Billing Account 2". Search is on, Google's terms are accepted, and it holds 60 real products copied from the dev Fashionista |
+| Proven end to end | Create project, link billing, switch on search, accept terms, set up catalog fields, publish, and search ("dress" found 52 of 60) all ran automatically |
+
+### What the test taught us
+
+1. **Every call must name the store's own project as the one to charge** (the `x-goog-user-project` header).
+   Without it Google charges the robot's home project, and all stores would share one set of limits again.
+2. **A brand-new catalog takes about 35 minutes to settle.** Before that, the store filter is sometimes
+   refused. This is why stores get projects that were prepared in advance.
+3. **The app's catalog set-up fails on one field ("colors") in a brand-new catalog.** The live catalog is
+   old, so this never showed. Small fix.
+4. **Products must go in only after the catalog has settled.** The first test products went in 5 minutes after
+   the catalog fields were set up, and their search results came back without title, price or picture.
+   Loaded again after the catalog had settled, every detail came back within 5 minutes (confirmed 23
+   December). Google applies the field settings when it stores a product, not afterwards. Prepared projects
+   follow this rule by design: a store's products only go into a project that is already `ready`.
+
+## Limits and payment accounts
+
+| Limit | Now | Plan |
+|---|---|---|
+| Projects in the organization | 50 (3 used) | Enough for launch. Ask Google for more once about 30 are used; Google marks it as raisable |
+| Projects one payment account can pay for | 5 per account | A new payment account **"Persona stores"** for client stores only: its 5 places take the 4 live clients plus 1. Send Google's increase form for it straight away |
+| Searches per store | 300 a minute per project | Each new project asks Google for 1,000 a minute automatically. Big stores ask for more when needed |
+
+Payment accounts after the move:
+
+| Payment account | Pays for |
+|---|---|
+| **Persona stores** (new, belongs to autommerce.com) | Client store projects only |
+| My Billing Account 2 | Dev and test projects only (the test store project today) |
+| My Billing Account 3 | The old Persona project and the 4 AI Studio projects, unchanged |
+
+## How it will work
+
+### The life of a store's project
+
+1. **Preparing:** the stock keeper creates a project in the "persona-stores" folder and links it to "Persona
+   stores". It then switches on search, accepts Google's terms, sets up the catalog fields, asks Google for
+   the higher search limit, and waits until the catalog has settled.
+2. **Ready:** the project waits in stock.
+3. **Filling:** a store is given a ready project, and its catalog is published into it at full speed.
+4. **Serving:** the store's chat searches its own project.
+5. **Wiping:** the store leaves. Its products and shopper history are deleted, and the project goes back to
+   stock. It is never deleted, because a deleted project still counts against the limit for 30 days.
+
+### New client
+
+The client connects their store and gets a ready project from stock at once. The first publish goes into it
+in parallel with every other store. The stock keeper sees one fewer ready project and prepares the next.
+If the stock is empty, the store's first publish waits until a project is ready (about an hour) and Step 5
+says so.
+
+### Every day
+
+Hourly syncs, webhooks, shopper searches and shopper events work as today, each in the store's own
+project. The limit watcher checks each project's use and asks Google for more search capacity before a
+busy store needs it.
+
+### When Google says no
+
+When Google refuses a new project (payment account or organization full), the owner gets an email with
+the form to send while there is still stock left. Until it is approved, stores already live are not
+affected; only new stores wait.
+
+## Database
+
+One new table. Nothing else changes: a project belongs to a **store connection** (one per account), not to
+a Persona project (`workspaces`).
+
+**`acs_projects`**: one row for every Google store project, including the ones in stock.
+
+| Column | Holds |
+|---|---|
+| `project_id` (key) | Google's project id, for example `ps-7k2m9x` |
+| `project_number` | Google's number for it |
+| `connection_id` | The store using it; empty while in stock. Unique: one store, one project. Set back to empty if the store connection is deleted |
+| `status` | `preparing`, `ready`, `filling`, `serving`, `wiping`, `failed` |
+| `billing_account` | The payment account it is linked to |
+| `search_quota_requested`, `search_quota_granted` | What was asked of Google, and what Google gave |
+| `setup_steps` | Each preparation step with its time, so a failed one resumes where it stopped |
+| `last_error` | Why the last step failed |
+| `usage` | The limit watcher's latest reading, for the admin panel: searches in the last 24 hours, the busiest minute, publishes today, products stored |
+| `usage_checked_at` | When `usage` was read |
+| `created_at`, `ready_at`, `assigned_at`, `serving_since`, `released_at`, `updated_at` | When each stage happened |
+
+Row-level security on, with no public access: only the server reads it. A store with no `serving` row
+keeps using the old shared project. That is what lets the 4 live stores move one at a time, and move back
+in seconds.
+
+No change is needed to `background_jobs` (job kinds are free text) or `shared_rate_limits` (each project's
+publishing allowance is just a new name). The publishing queue stays one queue for every store, with two
+new functions that read it one store at a time (`catalog_queue_read_for_connection`,
+`catalog_queue_waiting_connections`), so each store's publish job takes only its own products.
+
+## Settings (environment variables)
+
+| Setting | Change | Where | Notes |
+|---|---|---|---|
+| `ACS_CLIENT_EMAIL`, `ACS_PRIVATE_KEY` | **New values** | Web + jobs | A new robot login, `persona-runtime`, in the control project. It reaches every store project through the folder |
+| `ACS_STORES_FOLDER_ID` | **New** | Web + jobs | The folder holding the store projects |
+| `ACS_BILLING_ACCOUNT_ID` | **New** | Jobs | "Persona stores" |
+| `ACS_PROVISIONER_CLIENT_EMAIL`, `ACS_PROVISIONER_PRIVATE_KEY` | **New** | **Jobs only** | The robot that creates projects. Kept off the web servers |
+| `ACS_PROJECT_PREFIX` | **New** | Jobs | Start of new project ids, `ps-` |
+| `ACS_RESERVE_SIZE` | **New** | Jobs | Ready projects to keep: 1 until Google raises the payment account, then 3 |
+| `ACS_SEARCH_QUOTA_TARGET` | **New** | Jobs | Searches a minute to request for each new project: 1,000 |
+| `ACS_IMPORTS_PER_MINUTE_PER_PROJECT` | **New** | Jobs | Publishing speed per project. Default 90, under Google's 100 |
+| `PUBLISH_JOBS` | **New**, optional | Web | Stores publishing at once, each on its own machine. Default 4 once store projects are on; 1 (every store in one job, as before) while they are off |
+| (no control-project setting) | — | — | The provisioner's set-up calls are charged to its own project, the control project, without naming it |
+| `ACS_QUOTA_CONTACT_EMAIL` | **New**, optional | Jobs | The address Google may write to about a search-limit request. Falls back to `ADMIN_EMAIL`; with neither, no request is sent and the alert says to ask by hand |
+| `ADMIN_EMAIL`, `APP_RESEND_API_KEY` | Existing, now also used | Jobs | Where the store-project alerts go, and how they are sent |
+| `ACS_PROJECT_ID` | **Removed at the end** | Web + jobs | Kept during the move, as the old shared project for stores not yet moved |
+| `ACS_LOCATION`, `ACS_CATALOG_ID`, `ACS_BRANCH_ID` | **Removed** | Web + jobs | Always `global`, `default_catalog`, `0`; written into the code |
+| `ACS_SHARED_IMPORTS_PER_MINUTE` | **Removed** | Jobs | Replaced by the per-project allowance |
+| `ACS_IMPORTS_PER_MINUTE` | Kept | Jobs | Only the fallback when Redis and the database cannot be reached, now per project |
+
+`render.yaml` and `Documentation/RENDER_DEPLOY.md` change to match. The provisioner key goes on the
+`persona-jobs` workflow only, not in the shared `persona-secrets` group.
+
+## Background jobs
+
+| Job | Change |
+|---|---|
+| `publish` | Today one machine for every store, because all stores share one publishing allowance. After: several machines at once, each store's allowance counted separately (`acs-imports:<project>`) |
+| `sync`, `setup`, `columns`, `backfill` | Unchanged, except every Google call goes to the store's project |
+| `repair` | Walks only the store's own project, which is much faster than walking every store's products |
+| `upkeep` | Unchanged. The **limit watcher** runs inside `acs-stock` instead (below) |
+| **New: `acs-stock`** | Every 10 minutes: empties the projects of stores that left and returns them to stock; carries on preparing; hands a ready project to a new store that connected while the stock was empty; tops the stock up (2 new projects a run at most); about hourly reads each store's search limit and busiest minute and asks for double past 70%. A Google limit stops new projects (the stopped one is retried every 6 hours) and emails the admin once a day |
+| Start from scratch | A store on its own project has every product deleted in one go, then the usual check that nothing is left |
+
+## Code changes
+
+| Area | Change |
+|---|---|
+| `src/lib/catalog/acs/config.ts` | `projectFor(connectionId)`: the store's `serving` project from the database (cached about a minute), else the old shared project during the move. Fixed values for location, catalog and branch |
+| `src/lib/catalog/acs/client.ts` | Every call takes the store, or reads it from the product id (`<store>_<product>`). Sends the `x-goog-user-project` header. Import limiter per project |
+| Writes during `filling` | Product writes go to both the serving and the filling project, so the new project is complete at the switch and the old one stays current until then |
+| `src/lib/catalog/acs/attributes-config.ts` | Set-up for one project. Dynamic fields remembered per project. The "colors" fix |
+| New `src/lib/catalog/acs/provision.ts` | Google's set-up calls: create the project in the folder, link billing, switch on services, accept terms, switch on search, catalog fields, search-limit request, settling check |
+| New `src/lib/db/acs-projects.ts` | Reads and writes `acs_projects` |
+| `catalog-reads.ts`, `stage-five-listing.ts`, `mirror-repair.ts`, `path-config/rebuild.ts` | Catalog walks list only the store's project |
+| `sync.ts`, `process-queue.ts`, `user-events.ts`, `search-adapter.ts` | Pass the store to every Google call |
+| Disconnecting a store, start from scratch | Wipe the store's project (`acs-wipe`) instead of deleting product by product from the shared catalog |
+| `src/lib/jobs/kinds.ts`, `src/workflows/index.ts` | The new jobs; publishing on several machines |
+| Alerts | Email to the admin when Google refuses a project or the stock is empty |
+| Scripts `acs-bootstrap`, `acs-doctor`, `acs-purge-connection` | Take a store, or a project |
+| Tests | About 10 test files that set `ACS_PROJECT_ID`, plus new tests for routing, the per-project allowance, preparation (with Google's answers simulated) and the move |
+
+## Admin panel
+
+The admin console (`/admin`) shows every store's Google search project, so problems are seen there before a
+client notices.
+
+**On each merchant's page** (`/admin/merchants/[id]`), a new "Google search" card:
+
+| Shows | From |
+|---|---|
+| The store's project id, with a link to it in the Google console | `acs_projects` |
+| Status and since when: preparing, ready, filling, serving, wiping, failed | `acs_projects` |
+| Products in Google: in stock and out of stock | The store's catalog copy (`acs_catalog_mirror_totals`) |
+| Searches in the last 24 hours and 30 days, and their Google cost at $2.50 per 1,000 | Usage already counted per store (`session_usage_events`) |
+| Search limit: asked of Google, granted, and the busiest minute in the last day against it | `acs_projects` (`usage`, from the limit watcher) |
+| Last publish and last sync | The store's sync state |
+| Set-up steps and the last error | `acs_projects` |
+
+Actions on the card, each confirmed before it runs:
+- **Ask Google for a higher search limit**: sends the request with a new number.
+- **Run the catalog set-up again**: repeats the catalog fields set-up.
+- **Switch back to the shared project**: only while the live stores are moving.
+- **Wipe and release the project**: only once the store has disconnected.
+
+**A new page, `/admin/acs`**, for the whole business:
+
+| Shows | Why |
+|---|---|
+| Stock: ready projects against the target, preparing, failed | A new client is never left waiting |
+| Places used on each payment account, and organization projects used out of 50 | When to send Google's forms |
+| Every project: store, status, search limit, busiest minute, created | One view of all stores |
+| Refusals from Google, with the form to send | Acting before the stock runs out |
+
+Actions on the page: **Prepare a project now**, and **Retry** for a failed one.
+
+## Build steps
+
+In this order, on a branch, with tests at every step. Nothing is pushed or released before phase 4.
+
+| # | Step | Done when |
+|---|---|---|
+| B1 | `acs_projects` table (migration), applied to dev | The table exists on dev, and the server can read and write it |
+| B2 | Routing: `projectFor(store)`, every Google call sent to the store's project and charged to it, with the shared project as fallback | Tests show each call reaches the right project with the right charge header, and a store without a project still uses the shared one |
+| B3 | Publishing allowance per project, and the publish job on several machines | Tests show two stores publishing at full speed each, and one store never over its own 90 a minute |
+| B4 | Writes to both projects while a store is `filling` | Tests show a sync during filling reaches both |
+| B5 | Catalog walks (Step 5, repair, chat summary, after-publish clean-up) per project | Tests show a walk reads only the store's own project |
+| B6 | Catalog set-up per project, "colors" fixed, "conditions" returned as on the live catalog | A fresh catalog is set up with no error |
+| B7 | Preparation (`provision.ts`): create, billing, services, terms, search, fields, search-limit request, settling check with a test product (store filter and product details) | Tests with Google's answers simulated; then one real project prepared on "My Billing Account 2" reaches `ready` by itself |
+| B8 | Jobs `acs-stock` and `acs-wipe`, the limit watcher in `upkeep`, the alert emails | A wiped project returns to `ready`; a refusal sends the email |
+| B9 | Store hooks: connecting takes a ready project, the first publish waits for one, disconnecting and starting from scratch wipe | Tested end to end on dev |
+| B10 | Admin panel: the merchant card and `/admin/acs`, with their actions | Shown and used on dev |
+| B11 | Scripts `acs-bootstrap`, `acs-doctor`, `acs-purge-connection` per store | Run against the test store project |
+| B12 | `render.yaml`, `RENDER_DEPLOY.md`, `BACKGROUND_JOBS.md` | Match the new settings and jobs |
+| B13 | Whole test suite, type check, lint, `next build`, `build:workflows` | All pass |
+
+**Progress** (branch `acs-per-store-projects`, nothing pushed):
+
+| Step | Done | Saved as |
+|---|---|---|
+| B1 | 23 December: the table on dev, checked | `e1ddb99` |
+| B2 | 23 December: routing, charging, the per-project import allowance | `0c06d06` |
+| B3 | 23 December: a publish job per store, up to 4 at once; the queue functions on dev, checked | `b02444e` |
+| B4 | Covered by B2: writes go to both projects while a store is filling | `0c06d06` |
+| B5 | Covered by B2: every catalog walk reads the store's own project | `0c06d06`, `d95f378` |
+| B6 | 23 December: catalog set-up for any project; "colors" fixed and checked on a new test project | `f14a534` |
+| B7 | 23 December: preparation step by step; a real run in the dev folder got through every step to "settled" | `8810418`, `9107181` |
+| B8 | 23 December: the `acs-stock` job (wipe, prepare, top up, limit watcher), alert emails | `c47c1cf` |
+| B9 | 23 December: a new store takes a project on connecting; leaving or starting from scratch empties it in one go | `0190ff4`, `1124c77` |
+| B10 | 23 December: the admin card and `/admin/acs`, including moving a live store (start, compare, switch, switch back) | `6734fb6`, `7f76b4d` |
+| B11 | 23 December: `acs-bootstrap` takes a project id; `acs-purge` deletes wherever the store writes | `79372ef` |
+| B12 | 23 December: `render.yaml`, `RENDER_DEPLOY.md`, `BACKGROUND_JOBS.md` | `b4f0621` |
+| B13 | 23 December: type check clean; every changed file lints clean; `next build` and `build:workflows` pass; 2,639 of 2,641 tests pass, the 2 others being a timing check in `shared-counts.test.ts` that fails only on a busy machine and passes alone (untouched by this work). The 10 lint errors elsewhere were there before and are in files this work does not touch | — |
+
+None of it changes anything until `ACS_STORES_FOLDER_ID` is set: until then every store uses the shared
+project and one job publishes them all, exactly as before.
+
+**Phase 3, tested on 23 December** with dev's own code and data, every Google write in test projects (the
+dev folder `persona-dev-stores` on "My Billing Account 2"; `autommerce-store-test-1` standing in for the
+shared project):
+
+| Check | Result |
+|---|---|
+| A project prepared from nothing by the app (`psdev-f99a1bgyx6`) | Ready, unattended |
+| Dev store "My Store" moved: given the project, full publish of 45 products | 208 documents in both projects, identical |
+| Switch | Reads and writes only its own project |
+| Chat search with the agent's own scope, 3 minutes after publishing | Browse 45, "shirt" 4, "sneakers" 10, "blue" 30, full product details |
+| Step 5 read, hourly sync | 208 documents read from its own project; sync found the 45 unchanged |
+| Clear in one go, publish again | 0, then 208 |
+| Switch back, switch again | Routes as expected each time |
+| Webhooks while filling: a product marked out of stock, one size removed | Changed in the old project; the new one, not holding the product yet, skipped without error |
+| The same webhooks once serving | Changed in the store's own project only; the old project untouched |
+| Store leaves: project released, the stock keeper wipes it | Back in stock, empty |
+
+Afterwards the test projects and My Store's dev catalog copy were exactly as they started.
+
+**Found, older than this work:** when a product is deleted in the store, or leaves the selected categories,
+the app marks only the product's own record out of stock, never its sizes (`getAcsVariantIds`). It looks the
+sizes up with a search, and Google's search returns products, not sizes. On the test project the chat's
+in-stock search still found such a product, because its sizes were still in stock. The live site runs the
+same code (Shopify and WooCommerce delete webhooks). The fix: list the product's sizes from Google by parent
+(`primary_product_id`), which found all 10 sizes where the search found none.
+
+Fixed along the way, each with a test:
+- **`408afb7`:** the readiness product is stored again when it comes back without details. It was stored before
+  the fields took effect.
+- **`89eccc0`:** every set-up call to Google times out after 60 seconds. A network drop had hung a run.
+- **`8c90086`:** the agent's list of fields a catalog does not know is kept per store, not for all stores.
+
+Not tested by hand:
+- **The admin buttons in a browser.** Their actions are tested in code, and the pages build.
+- **A real disconnect.** It would delete a dev store's data; the release-and-wipe it ends in was tested instead.
+- **Asking Google for a higher search limit.** It sends a real request with a contact address, so it was
+  tested in code only. The two readings it acts on were tested against Google (below).
+
+Google pieces for the release, done 23 December:
+- **The app's new login on the old shared project:** `persona-runtime` has Retail Admin and Service Usage
+  Consumer on `persona-506014`, checked with a read. At the release the app switches to that login, and until
+  every store has moved it still searches and writes the shared project, each call charged to the shared
+  project by name, as each store project's calls are.
+- **Monitoring for the limit watcher:** the watcher uses the project-creating login, which owns every store
+  project, so no folder role is needed. Monitoring refuses a call billed to the control project, which has no
+  payment account, so each reading is billed to the store's own project, and preparation now switches
+  Monitoring on there. Checked on the two dev test projects: search limit 300 a minute, busiest minute read.
+
+## Moving the 4 live stores, then dev
+
+Every step is done only with the owner's yes.
+
+| Phase | What happens | Who | How long |
+|---|---|---|---|
+| 1. Google set-up | Create "Persona stores" and send Google's increase form for it; then give the provisioner Billing Account User on it. (The "persona-stores" folder, the `persona-runtime` login and their permissions were created, and the product-details check passed, on 23 December) | Owner and developer | Half a day, plus Google's 2 or so days on the form |
+| 2. Build | Everything in "Code changes", with tests | Developer | About 1.5 weeks |
+| 3. Test on dev | Dev keeps the old shared project. One dev store is pointed at the test store project to try everything: publish, chat search, Step 5, hourly sync, webhook, start from scratch, disconnect and wipe, and the stock keeper preparing a project | Developer | 2 days |
+| 4. Release | Code live on web and jobs, new settings in Render. **No change for shoppers**: every store still uses the old shared project | Owner's yes | 1 hour |
+| 5. Prepare | The stock keeper prepares 4 projects on "Persona stores" | Automatic | About 1 hour |
+| 6. Move, one store at a time | Smallest store first, Fashionista last. For each: fill its project while the old one keeps serving, check that product counts match and test searches, switch, watch for a day, then the next store | Developer, owner's yes per store | About a day per store |
+| 7. Move dev | Dev gets its own folder, its own robot login and "My Billing Account 2"; each dev store gets a project like a live one | Developer, owner's yes | 1 day |
+| 8. Clean up | After a week with every store stable: delete everything from the old shared project, remove the fallback and the old settings, update the documents | Developer | Half a day |
+
+**Way back for a moved store:** set its row back from `serving`, and it searches the old shared project
+again within a minute. Its products stay there until phase 8.
+
+**Shopper history** (Google's learning from searches and add-to-carts) is not moved. With 147 searches in the
+last 30 days there is little to lose, and each store's learning is its own from now on.
+
+## What happens to existing clients and stores
+
+**Live (production): the 4 stores**
+
+| When | What they see |
+|---|---|
+| Phases 1 to 3 (build and test) | Nothing changes. They keep the old shared project |
+| Phase 4 (release) | Nothing changes. The new code is live, but they have no project of their own yet, so they still use the shared one |
+| Phase 6 (their move) | No downtime, and nothing for the merchant to do: no reconnecting, no republishing. Their catalog is copied into their own project while the shared one keeps answering shoppers, then they are switched. Settings, Step 5, sizing, mappings and the widget stay as they are, because all of it lives in our database |
+| After the move | Their own search limits, products and Google learning. The learning starts again from zero in their new project |
+| Phase 8 (clean-up) | Their old copy in the shared project is deleted |
+
+**A new client before phase 5** (no stock yet) starts on the shared project like the live stores, and moves
+with them. From phase 5 on, every new client gets their own project straight away.
+
+**Clients who already disconnected** have nothing in Google any more (disconnecting deletes their products),
+so nothing to move. Anything else left in the shared project is deleted in phase 8.
+
+**Dev: the 4 dev stores**
+
+| When | What happens |
+|---|---|
+| Phases 1 to 6 | Nothing changes. Dev keeps using the old shared project. For testing, one dev store is pointed at the test store project, then pointed back |
+| Phase 7 | Each dev store gets its own project in a separate dev folder, on "My Billing Account 2" |
+| Phase 8 | The shared project is only cleaned after dev has moved, because dev reads from it until then |
+
+## Dev
+
+Unchanged until phase 7: dev keeps using the old shared project. The new flow is tried on dev only through
+the test store project. In phase 7, dev gets its own folder, its own robot login and "My Billing Account 2",
+so dev can never touch a client's project. That also closes the open item about dev using the live Google
+keys.
+
+## Cost
+
+Google charges the same per search in one project or many ($2.50 per 1,000), and projects themselves are
+free. The test so far cost under $1, on "My Billing Account 2". During a store's move, its catalog is
+briefly stored twice, which Google does not charge for.
+
+## Risks and unknowns
+
+| Risk | What we do |
+|---|---|
+| Product details missing from results on a new catalog | Solved: happens only when products go in before the catalog settles. Projects are prepared and settled before a store gets one, and the settling check also confirms that a test product's details come back |
+| Google approves fewer projects or a lower search limit than asked | The stock keeper and the email give warning before a client waits. Request in steps, early |
+| Accepting Google's terms and switching on search use Google's preview API, which can change | If it changes, the same two steps are clicks in the Google console. Kept as a written fallback |
+| A new catalog needs about 35 minutes to settle | Stores only ever get prepared projects |
+| Each store's Google learning starts from zero | Little to lose at today's traffic |
+
+## Still needed from the owner
+
+1. Create the **"Persona stores"** payment account. It is not needed for building or testing ("My Billing
+   Account 2" has 4 free places for that); only from phase 5. Best a few days before the release, so that any
+   check Google makes on a new payment account (an email to confirm, a small temporary hold on the card) does
+   not hold up the move. Under **Billing**, then **Manage billing accounts**, then **Create account**:
+   organization autommerce.com, currency USD, the existing payment profile and card. Then send its id.
+2. Send **Google's increase form** for it, asking for 50 projects, once it exists. The developer writes the
+   text. Its 5 places cover the 4 live stores and 1 more, so the move does not wait for Google's answer.
+3. Confirm: stock of 1 project for now; 1,000 searches a minute requested for each new store; wipe and reuse
+   when a store leaves.
+4. Later, per phase: a yes for the release, and for each store's move.

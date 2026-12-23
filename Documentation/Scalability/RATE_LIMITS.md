@@ -29,6 +29,10 @@ An address is not a person: a mall's Wi-Fi or a mobile network puts many people 
 addresses get more than a shopper does. The widget sends its pings, cart adds and sales events without a
 session, so those are counted by address: 600 pings a minute is 150 open widgets.
 
+A request that carries a shopper's sign-in token counts against both that shopper and its address (since
+21 December 2026). The token is not checked before it is counted, so counting it alone would let a script
+send a new made-up token with every request and never reach any limit.
+
 ## Counting across servers
 
 Each web server has its own memory, so counting there alone multiplies every limit by the number of

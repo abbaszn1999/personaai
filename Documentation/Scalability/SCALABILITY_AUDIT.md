@@ -4,10 +4,11 @@ First audit 12 December 2026, re-tested with 10 large stores on 14 December and 
 
 | File | What it covers | Audit item |
 |---|---|---|
+| [OPEN_ITEMS.md](OPEN_ITEMS.md) | Everything still open: requests, settings and code, with why each matters | All open items |
+| [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md) | The plan for one Google search project per store: Google set-up, database, code, settings, jobs and the move of the live stores | The shared Google search quota |
 | [BACKGROUND_JOBS.md](BACKGROUND_JOBS.md) | Background jobs on Render Workflows: how they run, and how to go back | P0, the background worker as its own service |
 | [RATE_LIMITS.md](RATE_LIMITS.md) | Every rate limit, and how all servers count them together through Redis | P0, Redis for the rate limiter |
-| [CATALOG_SYNC.md](CATALOG_SYNC.md) | The hourly catalog sync, its faster way of reading stores, and the 21 December review | P1, the hourly sync |
-| [CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md) | The smaller catalog copy: the options, the choice of one row per product, the replacement built on persona-dev, and how to release it | P1, one row per product |
+| [CATALOG_SYNC.md](CATALOG_SYNC.md) | The hourly catalog sync: how it reads stores, its modes, and how to go back | P1, the hourly sync |
 
 New documents about this work go in this folder too.
 
@@ -18,13 +19,13 @@ New documents about this work go in this folder too.
 - 15 December: the first six fixes in the [sprint table](#the-scalability-sprint): Step 5 search and paging, the publish queue, the mirror kept trusted, one lane per merchant, and no catalog walk after a slow page.
 - 17 December: background jobs run on Render Workflows, each on its own machine, no longer inside the web servers.
 - 17 December: the rate limits are counted together on all servers, through Redis.
-- 20 December: the catalog copy keeps one row per product, with its sizes inside: 2,462 MB down to 286 MB, and the whole database from 2,767 MB to 590 MB ([CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md), section 9).
+- 20 December: the catalog copy keeps one row per product, with its sizes inside: 2,462 MB down to 286 MB, and the whole database from 2,767 MB to 590 MB The way back, with how to run it, is `supabase/way-back/20261218100000_acs_catalog_mirror_per_document.sql`. Lesson from its first attempt, which filled production's disk with temporary files: a heavy migration's temporary files and write-ahead log are measured on persona-dev first, against production's free disk.
 - 20 December: the production database moved from Micro to Small: 2 GB of memory instead of 1 GB, 512 MB of shared buffers instead of 256 MB, 90 connections instead of 60, and $14.83 a month instead of $9.68. Its disk is 8 GB, 1.9 GB of it used.
 - 21 December: Step 5's search total reads only its sample of the store through an index, is kept for a minute between pages, and never fails the page: with 16 merchants searching "dress" at once on the 10-store data, none failed (42 of 48 before).
 - 21 December: every store's hourly sync reads only what changed (and everything once a day), after the side-by-side review ([CATALOG_SYNC.md](CATALOG_SYNC.md)). New stores start that way.
 - 21 December: six of the [issues found along the way](#other-issues-found-during-the-sprint) are fixed: 1 (made-up shopper tokens), 2 (the sync during a publish), 3 (a missing publish id), 4 (deleted products staying in Google), 6 (the test that failed on its own) and 7 (every store syncing at once).
-- 22 December: try-on takes 96 renders at once per server instead of 6, and a render waits up to 60 s for a place instead of 30 (`render-gate.ts`). Garment photos are sent as the store serves them up to 4,096 px (Google bills them the same as small ones), Shopify garments are fetched ready-sized, no store is asked for AVIF, and downloads are limited to 24 at a time per store: a render now costs the server 0.05 s of processor instead of up to 4.75 s. See [Try-on capacity](#try-on-capacity-22-december).
 - 21 December: the widget's store lookup is kept for 15 seconds on each server, and a nightly job (`run_nightly_upkeep`, 03:17 UTC) keeps a week of scheduled-job history, 200 days of widget visits and 30 days of the queue's archive.
+- 22 December: try-on takes 96 renders at once per server instead of 6, and a render waits up to 60 s for a place instead of 30 (`render-gate.ts`). Garment photos are sent as the store serves them up to 4,096 px (Google bills them the same as small ones), Shopify garments are fetched ready-sized, no store is asked for AVIF, and downloads are limited to 24 at a time per store: a render now costs the server 0.05 s of processor instead of up to 4.75 s. See [Try-on capacity](#try-on-capacity-22-december).
 
 Also fixed along the way, outside the table, and live in production since 18 December at the latest:
 
@@ -34,28 +35,16 @@ Also fixed along the way, outside the table, and live in production since 18 Dec
 - Sign-in, sign-up and login-code limits are counted on all servers too. A caller can no longer claim a new internet address on every request to dodge the limits per address, and asking for a login code again too soon no longer uses up one of the five an hour.
 - A failed store sync is tried again after 5 and then 15 minutes, a store's short hiccups are asked again instead of failing the hour, and a product whose write to Google was given up on is noted for the next sync.
 
-**To do**
+**Still open:** everything left, with why each item matters, is in [OPEN_ITEMS.md](OPEN_ITEMS.md).
 
-P0, before marketing brings in large stores:
+**Decided**
 
-- [ ] Ask Google to raise the ACS quotas (products, searches a minute, imports a minute) and move Gemini to Tier 3. These are request forms, sent from the owner's Google account; Google answers within about 48 hours.
-- [ ] Move the production database to Medium (about $60 a month) before 5 large stores. It moved from Micro to Small on 20 December.
-- [x] Run the 10-store test again: done on 21 December, merchant side 4 → 6 / 10, widget 6 / 10 ([results](#re-test-at-10-stores-21-december)).
-- [x] Make Step 5's search total cheap for common words, the first limit the 21 December re-test found: released 21 December.
+- 21 December: the faster sync review. Every store switched to it the same day.
+- 21 December: the 22 shopper accounts and 23 avatar photos that persona-dev copied from production on 12 December stay, for testing the official stores.
 
-For the owner, a few minutes each:
+## Summary of the first audit, 14 December
 
-- [ ] On the live site, press **Add** on a product in the widget and sign in to the dashboard: the two steps not yet tried since the Redis change.
-- [ ] Delete the suspended Render test services `persona-sim-retest`, `persona-limits-check-temp` and `persona-sim-temp`. Keep `persona-limits`: it is the Redis. Everything else the tests left (the copied stores, test accounts, the `sim` schema, the branch `sim/scalability-retest`, the scripts) was deleted on 21 December.
-
-Decisions waiting:
-
-- [x] 21 December: the faster sync review. Every store switched to it the same day.
-- [ ] Whether to delete the 22 shopper accounts and 23 avatar photos that persona-dev copied from production on 12 December. They are real shoppers' details, and no test needs them.
-
-After P0 come the six P1 items (before about 10 large stores), the three P2 items (before about 50 to 100), and the [seven issues found along the way](#other-issues-found-during-the-sprint).
-
-## Summary
+*As written then. Where things stand now is at the top of this file; what is still open is in [OPEN_ITEMS.md](OPEN_ITEMS.md).*
 
 Persona is ready for about 3 to 5 large stores today, not 100. The 12 December code fixes work: Step 5 search now answers in 0.2 s instead of timing out, and publish-queue checks no longer slow down as the queue grows. The full re-test on 14 December, with 10 Fashionista-size stores, found the next limit: the Micro database. Its 1 GB of memory cannot hold 10 large catalogs, so with 5 merchants working at once the Step 5 table already takes 16 s, and at 40 merchants requests time out. The shopper widget's own code held up; its first limits are Google's search quota and the try-on cap per server.
 
@@ -74,10 +63,6 @@ Persona is ready for about 3 to 5 large stores today, not 100. The 12 December c
 4. Raise try-on capacity and add Redis for rate limits before traffic spreads over several servers.
 5. Ask Google to raise the ACS quotas and move the Gemini account to Tier 3. The searches quota caused every chat error in the widget test.
 6. After the code work above, move the production database from Micro to Small (about $15 a month) and to Medium (about $60) before 5 large stores. This is the limit the 10-store test hit first.
-
-*Update, 21 December:* the re-test at 10 stores scores the merchant side 6 / 10 (from 4) and the widget 6 / 10. The database is no longer the limit; Step 5 search for a common word is ([results](#re-test-at-10-stores-21-december)).
-
-*Update, 18 December:* items 1 to 3 and the Redis half of item 4 are released. Try-on capacity (item 4, now in P1), the Google requests (item 5) and the database (item 6) are still to do: see [Where things stand](#where-things-stand-on-18-december-2026).
 
 ## Re-test at 10 stores, 21 December
 
@@ -292,11 +277,11 @@ Assumptions: each Persona user chats 6 turns and makes 2 try-on images in a 10-m
 
 **Gaps found in the widget code:**
 
-1. **No shared rate limiter.** Without Redis, each server instance keeps its own limits, so 4 instances allow 4 times the intended rate per shopper and per store.
-2. **Every widget request looks up the store in the database** by its embed token, the 15-second heartbeat included, with no cache. Billing and store settings are already cached for 5 s; this lookup is not.
-3. **Heartbeat rows are never deleted.** Every visit leaves a row in live_sessions forever: about 300,000 new rows a month at 10 large stores. The heartbeat also keeps firing from background tabs.
+1. **Fixed 17 December, through Redis ([RATE_LIMITS.md](RATE_LIMITS.md)).** *No shared rate limiter.* Without Redis, each server instance keeps its own limits, so 4 instances allow 4 times the intended rate per shopper and per store.
+2. **Fixed 21 December: the lookup is kept 15 s on each server.** *Every widget request looks up the store in the database* by its embed token, the 15-second heartbeat included, with no cache. Billing and store settings are already cached for 5 s; this lookup is not.
+3. **Fixed 21 December: a nightly job deletes visits older than 200 days.** *Heartbeat rows are never deleted.* Every visit leaves a row in live_sessions forever: about 300,000 new rows a month at 10 large stores. The heartbeat also keeps firing from background tabs.
 4. **Fixed 22 December, 96 renders at once per server ([Try-on capacity](#try-on-capacity-22-december)).** *Try-on capacity is fixed per server:* 6 renders at once per instance, 24 at most with 4 instances. At 11 s per render that is about 2 images a second for all stores together, and the Gemini daily image quota runs out before that.
-5. **Autoscaling stops at 4 instances** of 1 CPU and 2 GB, and the background worker runs inside those same instances.
+5. **Half fixed: the background worker left these servers on 17 December; the cap of 4 is still on ([OPEN_ITEMS.md](OPEN_ITEMS.md)).** *Autoscaling stops at 4 instances* of 1 CPU and 2 GB, and the background worker runs inside those same instances.
 
 ## Try-on capacity, 22 December
 
@@ -333,7 +318,7 @@ A cache of shrunk photos on the server was considered and left out: with catalog
 
 P0 items are needed before marketing brings in large stores, P1 before about 10 of them, P2 before about 50 to 100. Six code fixes were released to production on 15 December. The remaining P0 items are in working order: code first, paid upgrades and quota requests last. Every change is tested on persona-dev first, then this simulation is run again to confirm the numbers.
 
-*Update, 18 December:* the background worker (on Render Workflows) and Redis were released on 17 December, and the P1 hourly sync is in its side-by-side test. What is left of P0 is the Google requests and the database, then this test again.
+Everything not yet released is in [OPEN_ITEMS.md](OPEN_ITEMS.md).
 
 | Priority | Fix | Effect | Effort | Risk | Status |
 |---|---|---|---|---|---|
@@ -347,7 +332,7 @@ P0 items are needed before marketing brings in large stores, P1 before about 10 
 | P0 | Run the background worker as its own Render service | The widget's servers stop sharing CPU with catalog work | Half a day | Cost: one more server | Released 17 December, on Render Workflows: each job runs on its own machine. [BACKGROUND_JOBS.md](BACKGROUND_JOBS.md) |
 | P0 | Request Google quota raises: ACS products (4 million to 60 million or more), searches (300 to 3,000 or more a minute), imports (100 to 1,000 or more a minute); move Gemini to Tier 3 | Removes the cap of about 7 large stores and the chat errors from 150 shoppers | Forms only; Google answers within 48 hours | None | Not started |
 | P0 | Move the database from Micro to Small after the code fixes, and to Medium before 5 large stores | Memory and disk speed for several large catalogs; the limit the re-test hit first | Settings; a few minutes of downtime | Cost: about $15, then about $60 a month | Small since 20 December (a few minutes offline); Medium before 5 large stores |
-| P1 | Store the mirror as one row per product with its sizes inside, not a full row per size | About 1.5 GB down to about 0.2 GB per large store; reads several times faster | 3 to 5 days | Medium; every read and write of the copy is rebuilt | Released 20 December: 2,462 MB down to 286 MB for the 4 stores, the same answers, reads as fast as before and the slowest much faster ([CATALOG_COPY_PLAN.md](CATALOG_COPY_PLAN.md)) |
+| P1 | Store the mirror as one row per product with its sizes inside, not a full row per size | About 1.5 GB down to about 0.2 GB per large store; reads several times faster | 3 to 5 days | Medium; every read and write of the copy is rebuilt | Released 20 December: 2,462 MB down to 286 MB for the 4 stores, the same answers, reads as fast as before and the slowest much faster |
 | P1 | Queue product ids, not whole 13 KB products | Queue 10 to 100 times smaller | 1 day | Low | Not started |
 | P1 | Read full catalogs with Shopify's Bulk Operations export instead of page by page | Scan, publish and sync of 54,000 products in minutes instead of about 30 | 3 to 4 days | Low | Not started |
 | P1 | Hourly sync: rely on webhooks plus products changed since the last sync, spread stores across the hour | Hourly work stays small as stores grow | 2 days | Low | Released: every store reads only what changed since 21 December, after the side-by-side review ([CATALOG_SYNC.md](CATALOG_SYNC.md)); stores spread across the hour since 21 December |
@@ -359,7 +344,7 @@ P0 items are needed before marketing brings in large stores, P1 before about 10 
 
 ### Other issues found during the sprint
 
-Found while building the fixes above. The priorities are suggestions. Issues 1, 2, 3, 4, 6 and 7 were fixed and released on 21 December.
+Found while building the fixes above. The priorities are suggestions. Issues 1, 2, 3, 4, 6 and 7 were fixed and released on 21 December; issue 5 is in [OPEN_ITEMS.md](OPEN_ITEMS.md).
 
 1. **Fixed 21 December: the address of a request with a session token is counted too.** *A made-up shopper token gets around the widget's limits per shopper and per address* (suggested P1, hours). `callerOf` in `src/lib/embed/resolve.ts` counts a request that carries a sign-in token by that token, before anything checks that the token is real, and then does not count its address at all. A script that sends a new random token with every request is held back only by the store's ceiling: 6,000 paid requests a minute, 15,000 cart and profile requests, 80,000 pings and events. Paid features still need a real sign-in, so no wallet is spent. But such a script can use up a store's ceiling and refuse its real shoppers for the rest of that minute, or fill its analytics with made-up cart, chat and try-on events. Fix: count the address as well, with its larger budget, or count by token only once the session is found.
 2. **Fixed 21 December: a store's hourly sync waits while it publishes.** *During a publish, the hourly sync writes the catalog a second time* (suggested P1, hours). The publish id is part of every product's fingerprint (`sourceConfigKey` in `src/lib/catalog/source-hash.ts`), and `getAcsPublishStampId` (`src/lib/db/sizing-runs.ts`) returns the new publish's id as soon as the publish is queued. The hourly sync then sees the store's products as changed and queues them alongside the publish, so a large store's publish can cost up to twice its writes and Google import quota. Fix: skip a store's hourly sync while its publish is pending or running, as it already does during a backfill.

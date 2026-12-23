@@ -1,8 +1,8 @@
 -- acs_catalog_mirror becomes one row per product, with its sizes inside it, instead of one row per
 -- document: 534,115 rows and 2.4 GB for a store of 53,914 products before, about a tenth after.
 -- Same name, same answers: every document keeps what it kept (record, availability, brand key, search
--- text, path-config document, publish stamp, write time). See
--- Documentation/Scalability/CATALOG_COPY_PLAN.md.
+-- text, path-config document, publish stamp, write time). Released 20 December 2026; the way back is
+-- supabase/way-back/20261218100000_acs_catalog_mirror_per_document.sql.
 --
 -- Converted in place, in this one transaction: the new shape is built under a working name from the
 -- current rows, compared with them document by document, and only then takes the name. Writes wait
