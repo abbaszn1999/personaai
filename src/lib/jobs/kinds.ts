@@ -1,10 +1,11 @@
-import { storeJobLimit } from "./mode";
+import { publishJobLimit, storeJobLimit } from "./mode";
 
 /**
  * Every kind of background job and the Render task that runs it.
  *
- * - `publish`: the one line to Google for every store. Google's import allowance is per project, so a
- *   second machine would share it, not add to it.
+ * - `publish`: puts queued products into Google. While every store shares one Google project, one job
+ *   for every store: the import allowance is the project's, so a second machine would share it, not add
+ *   to it. Once stores have projects of their own, one job per store (its subject), several at once.
  * - `setup`, `columns`, `backfill`, `sync`: one store each, several at once.
  * - `reset`, `repair`, `upkeep`: passes over the shared catalog or every store, one of each.
  */
@@ -41,7 +42,7 @@ export interface JobLimits {
 export function jobLimits(kind: JobKind): JobLimits {
   switch (kind) {
     case "publish":
-      return { lane: "publish", kindLimit: 1, laneLimit: 1 };
+      return { lane: "publish", kindLimit: publishJobLimit(), laneLimit: publishJobLimit() };
     case "setup":
     case "columns":
     case "backfill":

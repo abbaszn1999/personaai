@@ -43,3 +43,19 @@ function positiveInteger(name: string, fallback: number): number {
 export function storeJobLimit(): number {
   return positiveInteger("BACKGROUND_STORE_JOBS", 3);
 }
+
+/**
+ * Whether each store's products are published by a job of its own. On once stores can have Google
+ * projects of their own (`ACS_STORES_FOLDER_ID`): each project has its own import allowance, so one
+ * line for every store would only make a store wait behind another's catalog. Off, one job publishes
+ * every store, as before.
+ */
+export function publishPerStore(): boolean {
+  return Boolean(process.env.ACS_STORES_FOLDER_ID);
+}
+
+/** Publish jobs running at once: several when each store publishes on its own (`PUBLISH_JOBS`, 4 by
+ *  default), one otherwise. */
+export function publishJobLimit(): number {
+  return publishPerStore() ? positiveInteger("PUBLISH_JOBS", 4) : 1;
+}

@@ -6,6 +6,7 @@ process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.SUPABASE_SECRET_KEY ??= "test-key";
 
 const readCatalogMessages = vi.fn();
+const readCatalogMessagesForConnection = vi.fn();
 const ackCatalogMessages = vi.fn();
 const archiveCatalogMessages = vi.fn();
 const getCatalogQueueDepth = vi.fn();
@@ -24,6 +25,7 @@ vi.mock("@/lib/db/catalog-sync-state", () => ({
 vi.mock("@/lib/db/catalog-queue", () => ({
   getCatalogQueueDepthForConnection: (...args: unknown[]) => getCatalogQueueDepthForConnection(...args),
   readCatalogMessages: (...args: unknown[]) => readCatalogMessages(...args),
+  readCatalogMessagesForConnection: (...args: unknown[]) => readCatalogMessagesForConnection(...args),
   ackCatalogMessages: (...args: unknown[]) => ackCatalogMessages(...args),
   archiveCatalogMessages: (...args: unknown[]) => archiveCatalogMessages(...args),
   getCatalogQueueDepth: () => getCatalogQueueDepth(),
@@ -157,6 +159,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 
   readCatalogMessages.mockReset();
+  readCatalogMessagesForConnection.mockReset().mockResolvedValue([]);
   ackCatalogMessages.mockReset().mockResolvedValue(undefined);
   archiveCatalogMessages.mockReset().mockResolvedValue(undefined);
   getCatalogQueueDepth.mockReset().mockResolvedValue(0);
@@ -283,6 +286,28 @@ describe("drainCatalogQueue — completion boundary", () => {
       CONNECTION_ID,
       expect.objectContaining({ status: "ready" }),
     );
+  });
+});
+
+describe("drainCatalogQueue — one store at a time", () => {
+  it("takes only that store's products off the queue, and reports that store's work left", async () => {
+    readCatalogMessagesForConnection.mockResolvedValueOnce([message(1, "p-1")]).mockResolvedValue([]);
+    getCatalogQueueDepthForConnection.mockResolvedValue(7);
+    getCatalogQueueDepth.mockResolvedValue(5_000);
+
+    const result = await drainCatalogQueue(CONNECTION_ID);
+
+    expect(readCatalogMessagesForConnection).toHaveBeenCalledWith(CONNECTION_ID, 10, 900);
+    expect(readCatalogMessages).not.toHaveBeenCalled();
+    expect(ackCatalogMessages).toHaveBeenCalledWith([1]);
+    expect(result.remaining).toBe(7);
+  });
+
+  it("still reads the whole queue when no store is given", async () => {
+    queueOnce([message(1, "p-1")]);
+    await drainCatalogQueue();
+    expect(readCatalogMessages).toHaveBeenCalled();
+    expect(readCatalogMessagesForConnection).not.toHaveBeenCalled();
   });
 });
 

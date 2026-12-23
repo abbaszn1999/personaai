@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const getCatalogQueueDepth = vi.fn(async () => 0);
+const listWaitingQueueConnections = vi.fn<() => Promise<Array<{ connectionId: string; waiting: number }> | null>>(async () => []);
 const hasRunsToSettle = vi.fn(async () => false);
 const listUnclaimedSetupResets = vi.fn(async () => [] as string[]);
 const collectWaitingSizingRuns = vi.fn(async () => [] as Array<{ id: string }>);
@@ -16,7 +17,10 @@ const startTaskRun = vi.fn<(...args: unknown[]) => Promise<void>>(async () => un
 
 vi.mock("@/lib/catalog/process-queue", () => ({ hasRunsToSettle: () => hasRunsToSettle() }));
 vi.mock("@/lib/catalog/acs/mirror-repair", () => ({ mirrorRepairDue: () => mirrorRepairDue() }));
-vi.mock("@/lib/db/catalog-queue", () => ({ getCatalogQueueDepth: () => getCatalogQueueDepth() }));
+vi.mock("@/lib/db/catalog-queue", () => ({
+  getCatalogQueueDepth: () => getCatalogQueueDepth(),
+  listWaitingQueueConnections: () => listWaitingQueueConnections(),
+}));
 vi.mock("@/lib/db/scheduled-jobs", () => ({ lastScheduledClaims: (prefix: string) => lastScheduledClaims(prefix) }));
 vi.mock("@/lib/db/setup-reset", () => ({ listUnclaimedSetupResets: () => listUnclaimedSetupResets() }));
 vi.mock("@/lib/db/store-connections", () => ({
@@ -91,6 +95,53 @@ describe("dispatchBackgroundJobs", () => {
     hasRunsToSettle.mockResolvedValue(true);
     await dispatchBackgroundJobs(target);
     expect(started()).toEqual(["publish-queue:"]);
+  });
+
+  describe("once stores have Google projects of their own", () => {
+    const savedFolder = process.env.ACS_STORES_FOLDER_ID;
+    beforeEach(() => {
+      process.env.ACS_STORES_FOLDER_ID = "123";
+      listWaitingQueueConnections.mockResolvedValue([]);
+    });
+    afterEach(() => {
+      if (savedFolder === undefined) delete process.env.ACS_STORES_FOLDER_ID;
+      else process.env.ACS_STORES_FOLDER_ID = savedFolder;
+    });
+
+    it("gives every store with products waiting a publish job of its own, the most waiting first, up to four", async () => {
+      getCatalogQueueDepth.mockResolvedValue(9_000);
+      listWaitingQueueConnections.mockResolvedValue([
+        { connectionId: "small", waiting: 10 },
+        { connectionId: "big", waiting: 5_000 },
+        { connectionId: "mid", waiting: 900 },
+        { connectionId: "tiny", waiting: 2 },
+        { connectionId: "fifth", waiting: 1 },
+      ]);
+      await dispatchBackgroundJobs(target);
+      expect(started()).toEqual(["publish-queue:big", "publish-queue:mid", "publish-queue:small", "publish-queue:tiny"]);
+    });
+
+    it("never starts a second job for a store whose publish is already running", async () => {
+      getCatalogQueueDepth.mockResolvedValue(100);
+      listWaitingQueueConnections.mockResolvedValue([{ connectionId: "big", waiting: 100 }]);
+      listBackgroundJobs.mockResolvedValue([{ key: "publish:big", kind: "publish", lane: "publish", state: "active" }]);
+      await dispatchBackgroundJobs(target);
+      expect(startTaskRun).not.toHaveBeenCalled();
+    });
+
+    it("falls back to the one job for every store when the waiting stores cannot be listed", async () => {
+      getCatalogQueueDepth.mockResolvedValue(100);
+      listWaitingQueueConnections.mockResolvedValue(null);
+      await dispatchBackgroundJobs(target);
+      expect(started()).toEqual(["publish-queue:"]);
+    });
+
+    it("still concludes runs whose queue is empty with the job for every store", async () => {
+      hasRunsToSettle.mockResolvedValue(true);
+      await dispatchBackgroundJobs(target);
+      expect(started()).toEqual(["publish-queue:"]);
+      expect(listWaitingQueueConnections).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps a place free for a merchant while every store's hourly sync is due", async () => {

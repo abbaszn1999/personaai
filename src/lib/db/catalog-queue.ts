@@ -79,6 +79,43 @@ export async function readCatalogMessages(quantity: number, visibilitySeconds: n
   }));
 }
 
+/** `readCatalogMessages` for one store only, so a store's publish takes its own products off the queue
+ *  without waiting behind another store's catalog. */
+export async function readCatalogMessagesForConnection(
+  connectionId: string,
+  quantity: number,
+  visibilitySeconds: number,
+): Promise<QueuedMessage[]> {
+  const { data, error } = await db.rpc("catalog_queue_read_for_connection", {
+    p_connection_id: connectionId,
+    qty: quantity,
+    visibility_seconds: visibilitySeconds,
+  });
+
+  if (error) {
+    console.error("[db/catalog-queue readCatalogMessagesForConnection]", connectionId, error);
+    return [];
+  }
+
+  return ((data as Array<Record<string, unknown>>) ?? []).map((row) => ({
+    msgId: Number(row.msg_id),
+    readCount: Number(row.read_ct ?? 0),
+    body: row.message as unknown as CatalogQueueMessage,
+  }));
+}
+
+/** The stores with products waiting to be claimed, and how many. Null when it cannot be read. */
+export async function listWaitingQueueConnections(): Promise<Array<{ connectionId: string; waiting: number }> | null> {
+  const { data, error } = await db.rpc("catalog_queue_waiting_connections");
+  if (error) {
+    console.error("[db/catalog-queue listWaitingQueueConnections]", error);
+    return null;
+  }
+  return ((data as Array<Record<string, unknown>>) ?? [])
+    .filter((row) => typeof row.connection_id === "string" && row.connection_id.length > 0)
+    .map((row) => ({ connectionId: String(row.connection_id), waiting: Number(row.waiting ?? 0) }));
+}
+
 export async function ackCatalogMessages(msgIds: number[]): Promise<void> {
   if (msgIds.length === 0) return;
   const { error } = await db.rpc("catalog_queue_delete", { msg_ids: msgIds });

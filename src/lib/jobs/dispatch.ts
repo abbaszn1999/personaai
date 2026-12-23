@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { hasRunsToSettle } from "@/lib/catalog/process-queue";
 import { mirrorRepairDue } from "@/lib/catalog/acs/mirror-repair";
 import { claimBackgroundJob, finishBackgroundJob, listBackgroundJobs, type BackgroundJobRow } from "@/lib/db/background-jobs";
-import { getCatalogQueueDepth } from "@/lib/db/catalog-queue";
+import { getCatalogQueueDepth, listWaitingQueueConnections } from "@/lib/db/catalog-queue";
 import { lastScheduledClaims } from "@/lib/db/scheduled-jobs";
 import { listUnclaimedSetupResets } from "@/lib/db/setup-reset";
 import {
@@ -12,7 +12,7 @@ import {
 } from "@/lib/db/store-connections";
 import { collectWaitingSizingRuns } from "@/lib/sizing/jobs";
 import { JOB_TASKS, jobKey, jobLimits, type Job } from "./kinds";
-import type { WorkflowsTarget } from "./mode";
+import { publishPerStore, type WorkflowsTarget } from "./mode";
 import { startTaskRun } from "./render-api";
 import { STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS } from "./schedule";
 
@@ -87,7 +87,7 @@ async function listDueJobs(): Promise<Job[]> {
     listConnectionsBySyncStatus("pending"),
   ]);
   const due: Job[] = [];
-  if (depth > 0 || (await hasRunsToSettle())) due.push({ kind: "publish", subject: "" });
+  due.push(...(await duePublishJobs(depth)));
   if (resets.length > 0) due.push({ kind: "reset", subject: "" });
   for (const run of runs) due.push({ kind: "setup", subject: run.id });
   for (const store of columns) due.push({ kind: "columns", subject: store.id });
@@ -98,6 +98,23 @@ async function listDueJobs(): Promise<Job[]> {
     due.push(...(await listScheduledJobs()));
   }
   return due;
+}
+
+/**
+ * Publishing: one job for every store, or once each store publishes on its own, a job per store with
+ * products waiting, most waiting first. The job for every store still runs to conclude a run whose
+ * queue is already empty, and takes over when the stores waiting cannot be listed.
+ */
+async function duePublishJobs(depth: number): Promise<Job[]> {
+  if (!publishPerStore()) {
+    return depth > 0 || (await hasRunsToSettle()) ? [{ kind: "publish", subject: "" }] : [];
+  }
+  const waiting = depth > 0 ? await listWaitingQueueConnections() : [];
+  const jobs: Job[] = (waiting ?? [])
+    .sort((a, b) => b.waiting - a.waiting)
+    .map((store): Job => ({ kind: "publish", subject: store.connectionId }));
+  if ((waiting === null && depth > 0) || (await hasRunsToSettle())) jobs.push({ kind: "publish", subject: "" });
+  return jobs;
 }
 
 async function listScheduledJobs(): Promise<Job[]> {

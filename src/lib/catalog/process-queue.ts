@@ -4,6 +4,7 @@ import {
   getCatalogQueueDepth,
   getCatalogQueueDepthForConnection,
   readCatalogMessages,
+  readCatalogMessagesForConnection,
   type QueuedMessage,
 } from "@/lib/db/catalog-queue";
 import { syncProductsToAcs } from "@/lib/catalog/acs/sync";
@@ -117,8 +118,11 @@ const DRAIN_BUDGET_MS = 240_000;
  * Ordering matters. A message is only acknowledged after its import is confirmed, so a crash
  * anywhere in between leaves the message on the queue to be retried rather than losing the
  * product silently.
+ *
+ * With a store given, only that store's products are taken off the queue: each store publishes into
+ * its own Google project at that project's speed, so it need not wait behind another store's catalog.
  */
-export async function drainCatalogQueue(): Promise<DrainResult> {
+export async function drainCatalogQueue(connectionId?: string): Promise<DrainResult> {
   const deadline = Date.now() + DRAIN_BUDGET_MS;
   const total: DrainResult = { claimed: 0, indexed: 0, failed: 0, remaining: 0, batches: 0, orphaned: 0 };
 
@@ -129,7 +133,7 @@ export async function drainCatalogQueue(): Promise<DrainResult> {
   // other.
   const lane = async () => {
     while (Date.now() < deadline) {
-      const batch = await drainOneBatch();
+      const batch = await drainOneBatch(connectionId);
 
       total.claimed += batch.claimed;
       total.indexed += batch.indexed;
@@ -305,21 +309,27 @@ async function settleFinishedRunsOnce(): Promise<number> {
   return settled;
 }
 
-async function drainOneBatch(): Promise<Omit<DrainResult, "batches">> {
+/** What is left on the queue: one store's work when draining for one store, else everyone's. */
+async function remainingDepth(connectionId: string | undefined): Promise<number> {
+  if (!connectionId) return getCatalogQueueDepth();
+  return (await getCatalogQueueDepthForConnection(connectionId)) ?? 0;
+}
+
+async function drainOneBatch(connectionId?: string): Promise<Omit<DrainResult, "batches">> {
   const messages: QueuedMessage[] = [];
   let documents = 0;
   while (messages.length < BATCH_MAX_PARENTS && documents < BATCH_TARGET_DOCUMENTS) {
-    const step = await readCatalogMessages(
-      Math.min(CLAIM_STEP, BATCH_MAX_PARENTS - messages.length),
-      VISIBILITY_SECONDS,
-    );
+    const quantity = Math.min(CLAIM_STEP, BATCH_MAX_PARENTS - messages.length);
+    const step = connectionId
+      ? await readCatalogMessagesForConnection(connectionId, quantity, VISIBILITY_SECONDS)
+      : await readCatalogMessages(quantity, VISIBILITY_SECONDS);
     if (step.length === 0) break;
     messages.push(...step);
     documents += step.reduce((sum, message) => sum + estimatedDocuments(message), 0);
   }
 
   if (messages.length === 0) {
-    return { claimed: 0, indexed: 0, failed: 0, remaining: await getCatalogQueueDepth(), orphaned: 0 };
+    return { claimed: 0, indexed: 0, failed: 0, remaining: await remainingDepth(connectionId), orphaned: 0 };
   }
 
   const byConnection = new Map<string, QueuedMessage[]>();
@@ -370,7 +380,7 @@ async function drainOneBatch(): Promise<Omit<DrainResult, "batches">> {
   await addSyncRechecks(giveUp.map(({ body }) => ({ connectionId: body.connectionId, externalId: body.product.externalId })));
   await archiveCatalogMessages(giveUp.map((message) => message.msgId));
 
-  return { claimed: messages.length, indexed, failed, remaining: await getCatalogQueueDepth(), orphaned };
+  return { claimed: messages.length, indexed, failed, remaining: await remainingDepth(connectionId), orphaned };
 }
 
 type ItemOutcome = "indexed" | "failed" | "orphaned" | "excluded";

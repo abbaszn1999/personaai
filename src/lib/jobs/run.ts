@@ -5,7 +5,7 @@ import { drainCatalogQueue, settleFinishedRuns } from "@/lib/catalog/process-que
 import { reconcileStore, runCatalogUpkeep } from "@/lib/catalog/reconcile";
 import { runSetupResetCleanupPass } from "@/lib/catalog/start-from-scratch";
 import { beginBackgroundJob, finishBackgroundJob, renewBackgroundJob } from "@/lib/db/background-jobs";
-import { getCatalogQueueDepth } from "@/lib/db/catalog-queue";
+import { getCatalogQueueDepth, getCatalogQueueDepthForConnection } from "@/lib/db/catalog-queue";
 import { loadCatalogSyncState } from "@/lib/db/catalog-sync-state";
 import { claimScheduledJob, recordScheduledJobAt, retryScheduledJobIn } from "@/lib/db/scheduled-jobs";
 import { getSizingRun, updateSizingRun } from "@/lib/db/sizing-runs";
@@ -67,7 +67,7 @@ export async function runBackgroundJob(job: Job, token: string): Promise<JobOutc
 async function perform(job: Job, restarted: boolean): Promise<void> {
   switch (job.kind) {
     case "publish":
-      return publishQueue();
+      return publishQueue(job.subject || undefined);
     case "setup":
       return advanceSetup(job.subject, restarted);
     case "columns":
@@ -95,13 +95,18 @@ const PUBLISH_POLL_MS = 5_000;
  *  time limit. */
 const PUBLISH_MAX_MS = 3 * 60 * 60 * 1000;
 
-async function publishQueue(): Promise<void> {
+/** With a store given, only that store's products: each store publishes into its own Google project at
+ *  that project's speed. Without, every store's. */
+async function publishQueue(store?: string): Promise<void> {
   const until = Date.now() + PUBLISH_MAX_MS;
   let lastWork = Date.now();
+  // A store's depth that cannot be read counts as work left: the job keeps checking rather than end
+  // with products still waiting.
+  const depth = async () => (store ? ((await getCatalogQueueDepthForConnection(store)) ?? 1) : getCatalogQueueDepth());
   while (Date.now() < until) {
-    if ((await getCatalogQueueDepth()) > 0) {
-      const { claimed, indexed, failed, remaining } = await drainCatalogQueue();
-      if (claimed > 0) console.log(`[jobs] publish: indexed ${indexed}, failed ${failed}, ${remaining} remaining`);
+    if ((await depth()) > 0) {
+      const { claimed, indexed, failed, remaining } = await drainCatalogQueue(store);
+      if (claimed > 0) console.log(`[jobs] publish${store ? ` ${store}` : ""}: indexed ${indexed}, failed ${failed}, ${remaining} remaining`);
       // Work another machine was holding when it died comes back by itself within minutes, so a queue
       // that is not empty is waited for.
       lastWork = Date.now();
