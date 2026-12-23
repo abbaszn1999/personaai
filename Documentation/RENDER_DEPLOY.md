@@ -83,10 +83,25 @@ OPENAI_API_KEY=...              # same as local
 # Catalog search (Google Retail API)
 ACS_CLIENT_EMAIL=...            # same as local
 ACS_PRIVATE_KEY=...             # same as local
-ACS_PROJECT_ID=...              # same as local
+ACS_PROJECT_ID=...              # same as local; the shared project every store used before having its own
 ACS_LOCATION=global
 ACS_CATALOG_ID=default_catalog
 ACS_BRANCH_ID=0
+
+# One Google search project per store (Documentation/Scalability/ACS_PER_STORE_PROJECTS.md).
+# Empty = every store on the shared ACS_PROJECT_ID, as before. Once set, ACS_CLIENT_EMAIL/KEY are
+# the persona-runtime login, which reaches every store project through this folder.
+ACS_STORES_FOLDER_ID=...
+PUBLISH_JOBS=4                  # optional — stores publishing at once once store projects are on
+
+# On the persona-jobs workflow only (never the web service): the stock keeper's settings
+ACS_PROVISIONER_CLIENT_EMAIL=...   # persona-provisioner, creates projects and links billing
+ACS_PROVISIONER_PRIVATE_KEY=...
+ACS_BILLING_ACCOUNT_ID=...         # the "Persona stores" payment account
+ACS_QUOTA_CONTACT_EMAIL=...        # optional — Google's contact for search-limit requests (else ADMIN_EMAIL)
+ACS_PROJECT_PREFIX=ps-
+ACS_RESERVE_SIZE=1                 # ready projects to keep in stock
+ACS_SEARCH_QUOTA_TARGET=1000       # searches a minute asked for each new project
 
 # Internal jobs (pg_cron catalog routes, WooCommerce webhook signing)
 INTERNAL_JOB_SECRET=...         # same as local

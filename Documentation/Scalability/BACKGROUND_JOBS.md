@@ -23,10 +23,11 @@ The work waiting to be done is in the database in both modes, so switching loses
 | `store-columns` | Read every product's columns for Stage 1 | 3 stores |
 | `store-backfill` | Queue newly selected categories | 3 stores |
 | `store-sync` | The hourly check of one store (see `CATALOG_SYNC.md`) | 2 stores |
-| `publish-queue` | Send every store's queued products to Google | 1 |
+| `publish-queue` | Send queued products to Google: every store's in one job while stores share one Google project; once store projects are on (`ACS_STORES_FOLDER_ID`), a job per store with products waiting, each taking only its own | 1, or `PUBLISH_JOBS` (4) stores once store projects are on |
 | `setup-reset` | Finish Start from scratch | 1 |
 | `mirror-repair` | Correct our copy of the catalogs | 1 |
 | `upkeep` | Hourly agent summaries and billing check | 1 |
+| `acs-stock` | Every 10 minutes once store projects are on: empty the projects of stores that left, prepare new ones, hand new stores a project, watch each store's search limit ([ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md)) | 1 |
 
 The first four share 3 places in all, and hourly syncs may take only 2, so a merchant at their screen
 never waits behind them. The limit protects the shared database: raise `BACKGROUND_STORE_JOBS` only
@@ -52,8 +53,12 @@ after the database is upgraded.
 | Web service | `RENDER_API_KEY` | A key that may only read workflows and run their tasks |
 | Workflow | The app's own variables | `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `ACS_*` (not the import limits), `GEMINI_API_KEY`, `OPENAI_KEY_ENCRYPTION_SECRET`, `APP_RESEND_API_KEY`, `RESEND_FROM_EMAIL`. Not Stripe or sign-in |
 | Both, optional | `BACKGROUND_STORE_JOBS` | Stores worked on at once. Default 3 |
-| Workflow, optional | `ACS_SHARED_IMPORTS_PER_MINUTE` | Default 90. Google allows 100 for all stores together; raise it with the quota |
+| Workflow, optional | `ACS_SHARED_IMPORTS_PER_MINUTE` | Default 90. Google allows 100 a minute for the shared project, all stores on it together |
+| Workflow, optional | `ACS_IMPORTS_PER_MINUTE_PER_PROJECT` | Default 90. The same allowance for each store's own project |
 | Workflow, optional | `CATALOG_DRAIN_CONCURRENCY` | Batches sent to Google side by side. Default 6 |
+| Both | `ACS_STORES_FOLDER_ID` | Switches store projects on. Empty: every store on the shared project, one publish job, no `acs-stock` |
+| Web, optional | `PUBLISH_JOBS` | Stores publishing at once once store projects are on. Default 4 |
+| Workflow only | `ACS_PROVISIONER_CLIENT_EMAIL`, `ACS_PROVISIONER_PRIVATE_KEY`, `ACS_BILLING_ACCOUNT_ID`, `ACS_RESERVE_SIZE`, `ACS_SEARCH_QUOTA_TARGET`, `ACS_PROJECT_PREFIX`, `ACS_QUOTA_CONTACT_EMAIL` | The stock keeper's settings. The provisioner login never goes on the web service |
 
 In Workflows mode `ACS_IMPORTS_PER_MINUTE` is only the fallback for when the database cannot be reached.
 

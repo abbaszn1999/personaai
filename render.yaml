@@ -45,6 +45,10 @@ envVarGroups:
         sync: false
       - key: ACS_BRANCH_ID
         sync: false
+      # One Google search project per store (Documentation/Scalability/ACS_PER_STORE_PROJECTS.md): the folder
+      # that holds the store projects. Left empty, every store uses the shared ACS_PROJECT_ID as before.
+      - key: ACS_STORES_FOLDER_ID
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_CHAT_MODEL
@@ -132,6 +136,22 @@ services:
       - fromGroup: persona-secrets
       - key: NODE_VERSION
         value: "22"
+      # The stores' Google projects, prepared and emptied by the acs-stock job. The login that creates
+      # projects and links them to billing is kept here only, never on the web servers.
+      - key: ACS_PROVISIONER_CLIENT_EMAIL
+        sync: false
+      - key: ACS_PROVISIONER_PRIVATE_KEY
+        sync: false
+      - key: ACS_BILLING_ACCOUNT_ID
+        sync: false
+      - key: ACS_QUOTA_CONTACT_EMAIL
+        sync: false
+      - key: ACS_PROJECT_PREFIX
+        value: ps-
+      - key: ACS_RESERVE_SIZE
+        value: "1"
+      - key: ACS_SEARCH_QUOTA_TARGET
+        value: "1000"
 
   # The rate-limit counters all web servers share (see Documentation/Scalability/RATE_LIMITS.md). Nothing in it has to
   # survive a restart, and the app counts without it while it is down.
