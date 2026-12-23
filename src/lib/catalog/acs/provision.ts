@@ -362,9 +362,17 @@ async function importCanary(row: AcsProjectRow): Promise<void> {
   if (current.error) throw new Error(`put in readiness product: ${current.error.message ?? "failed"}`);
 }
 
-/** True once the catalog answers a store-filtered search with the product's details, several times in a
- *  row: what a store's shoppers will need from the first minute. */
-async function catalogSettled(row: AcsProjectRow): Promise<boolean> {
+/**
+ * Whether the catalog answers a store-filtered search with the product's details, several times in a
+ * row: what a store's shoppers will need from the first minute.
+ *
+ * - `not-yet`: the store filter is still refused or finds nothing; a new catalog takes about half an hour.
+ * - `details-missing`: the filter works but the product comes back without its title. It was stored
+ *   before the catalog's field settings took effect, and Google applies them only when a product is
+ *   stored, so it has to be stored again (found 23 December 2026 on a real project).
+ * - `settled`: every check found it with its details.
+ */
+async function catalogReadiness(row: AcsProjectRow): Promise<"settled" | "not-yet" | "details-missing"> {
   const config = acsConfigFor(row.project_id);
   const placement = defaultPlacementPath(config);
   for (let check = 0; check < SETTLED_CHECKS; check++) {
@@ -380,12 +388,14 @@ async function catalogSettled(row: AcsProjectRow): Promise<boolean> {
         filter: `(attributes.merchant_id: ANY("${CANARY_STORE}"))`,
       }),
     });
-    if (!res.ok) return false;
-    const body = (await res.json()) as { results?: Array<{ product?: { title?: string } }> };
-    if (body.results?.[0]?.product?.title !== "Persona readiness check") return false;
+    if (!res.ok) return "not-yet";
+    const body = (await res.json()) as { results?: Array<{ id?: string; product?: { title?: string } }> };
+    const found = body.results?.[0];
+    if (!found) return "not-yet";
+    if (found.product?.title !== "Persona readiness check") return "details-missing";
     if (check < SETTLED_CHECKS - 1) await sleep(3_000);
   }
-  return true;
+  return "settled";
 }
 
 async function removeCanary(row: AcsProjectRow): Promise<void> {
@@ -501,11 +511,18 @@ export async function advanceStoreProject(projectId: string): Promise<Preparatio
           await importCanary(row);
           await recordSetupStep(projectId, step);
           break;
-        case "settled":
-          if (!(await catalogSettled(row))) return { projectId, status: "preparing", step, detail: "catalog not settled yet" };
+        case "settled": {
+          const readiness = await catalogReadiness(row);
+          if (readiness === "not-yet") return { projectId, status: "preparing", step, detail: "catalog not settled yet" };
+          if (readiness === "details-missing") {
+            // Stored again now that the fields are in effect; the next run sees it with its details.
+            await importCanary(row);
+            return { projectId, status: "preparing", step, detail: "readiness product stored again: the fields were not in effect when it was first stored" };
+          }
           await removeCanary(row);
           await recordSetupStep(projectId, step);
           break;
+        }
       }
     } catch (error) {
       if (error instanceof AcsLimitError) {

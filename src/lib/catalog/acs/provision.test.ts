@@ -261,6 +261,28 @@ describe("store project preparation", () => {
     expect(calls).toEqual(["POST search", "POST search", "POST search", "POST search", "POST search", "DELETE canary-out"]);
   });
 
+  it("stores the readiness product again when it comes back without its details, then settles", async () => {
+    let restored = false;
+    routes.unshift(
+      {
+        method: "POST",
+        pattern: /:search$/,
+        answer: () => ({
+          body: { results: [{ id: "persona-readiness-check", product: restored ? { title: "Persona readiness check" } : { name: "x" } }] },
+        }),
+      },
+      { method: "POST", pattern: /\/products:import$/, answer: () => ((restored = calls.filter((c) => c === "POST canary-in").length > 1), { body: { name: "op", done: true } }) },
+    );
+    const id = await startStoreProject();
+
+    expect(await advance(id)).toMatchObject({ status: "preparing", step: "settled", detail: expect.stringMatching(/stored again/) });
+    expect(calls.filter((call) => call === "POST canary-in")).toHaveLength(2);
+
+    calls.length = 0;
+    expect(await advance(id)).toMatchObject({ status: "ready" });
+    expect(calls).toEqual(["POST search", "POST search", "POST search", "POST search", "POST search", "DELETE canary-out"]);
+  });
+
   it("tries switching search on again while Google has not yet seen the accepted terms", async () => {
     let refusals = 2;
     routes.unshift({
