@@ -2,6 +2,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { getMerchantDetail } from "@/lib/db/admin";
+import { getMerchantAcsCard } from "@/lib/db/admin-acs";
+import { AcsCard } from "@/modules/admin/acs-card";
 import { MerchantActions } from "@/modules/admin/merchant-actions";
 
 function remaining(allowance: number, used: number): number {
@@ -12,6 +14,7 @@ export default async function MerchantDetailPage({ params }: { params: Promise<{
   const { id } = await params;
   const merchant = await getMerchantDetail(id);
   if (!merchant) notFound();
+  const acs = await getMerchantAcsCard(id).catch(() => null);
 
   const hasPlan = Boolean(merchant.subscription) && merchant.entitled;
   const wallets = [
@@ -66,6 +69,8 @@ export default async function MerchantDetailPage({ params }: { params: Promise<{
           ))}
         </div>
       </section>
+
+      <AcsCard card={acs} />
 
       <MerchantActions
         userId={merchant.id}
