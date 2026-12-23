@@ -385,6 +385,6 @@ briefly stored twice, which Google does not charge for.
    organization autommerce.com, currency USD, the existing payment profile and card. Then send its id.
 2. Send **Google's increase form** for it, asking for 50 projects, once it exists. The developer writes the
    text. Its 5 places cover the 4 live stores and 1 more, so the move does not wait for Google's answer.
-3. Confirm: stock of 1 project for now; 1,000 searches a minute requested for each new store; wipe and reuse
-   when a store leaves.
+3. ~~Confirm the defaults~~ Confirmed on 24 December: stock of 1 project for now; 1,000 searches a minute
+   requested for each new store; wipe and reuse when a store leaves.
 4. Later, per phase: a yes for the release, and for each store's move.
