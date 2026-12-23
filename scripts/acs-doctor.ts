@@ -9,7 +9,7 @@
  *   npm run acs:doctor -- <connectionId> [query]
  */
 import { getProduct, searchProducts, searchProductsRaw } from "@/lib/catalog/acs/client";
-import { getAcsConfig } from "@/lib/catalog/acs/config";
+import { acsReadConfig } from "@/lib/catalog/acs/routing";
 import {
   buildAcsProductId,
   categoryScopeFilterClause,
@@ -24,8 +24,8 @@ const VISITOR_ID = "system:acs-doctor";
 /** ACS reports no total on a filtered search, so "how many are there" is answered by asking for
  *  one page and looking at whether it filled up and offered another. Enough to tell zero from
  *  some from many, which is all any of these checks need. */
-async function count(label: string, filter: string, query: string): Promise<number> {
-  const response = await searchProductsRaw(filter, { visitorId: VISITOR_ID, query, pageSize: 100 });
+async function count(connectionId: string, label: string, filter: string, query: string): Promise<number> {
+  const response = await searchProductsRaw(filter, { connectionId, visitorId: VISITOR_ID, query, pageSize: 100 });
   const found = response.results?.length ?? 0;
   const more = response.nextPageToken ? "+ more pages" : "no further pages";
   console.log(`  ${found === 0 ? "ZERO" : String(found).padStart(4)}  ${label} (${more})`);
@@ -37,7 +37,8 @@ async function main() {
   const query = process.argv[3] ?? "black jacket";
   if (!connectionId) throw new Error("Usage: npm run acs:doctor -- <connectionId> [query]");
 
-  const config = getAcsConfig();
+  // The store's own project once it has moved; the shared one until then.
+  const config = await acsReadConfig(connectionId);
   console.log(`Catalog: ${config.projectId}/${config.catalogId}, branch ${config.branchId}`);
 
   const connection = await getStoreConnectionById(connectionId);
@@ -52,14 +53,14 @@ async function main() {
   // condition to the line above it.
   console.log("\nResult counts, adding one filter clause at a time:");
   const merchantOnly = merchantFilterClause(connectionId);
-  const total = await count("merchant_id only, browse", merchantOnly, "");
+  const total = await count(connectionId, "merchant_id only, browse", merchantOnly, "");
 
   const scopeClause = categoryScopeFilterClause(scope);
   if (scopeClause) {
-    await count("+ source_category_ids scope, browse", `${merchantOnly} AND ${scopeClause}`, "");
-    await count(`+ scope, query "${query}"`, `${merchantOnly} AND ${scopeClause}`, query);
+    await count(connectionId, "+ source_category_ids scope, browse", `${merchantOnly} AND ${scopeClause}`, "");
+    await count(connectionId, `+ scope, query "${query}"`, `${merchantOnly} AND ${scopeClause}`, query);
   }
-  await count(`merchant_id only, query "${query}"`, merchantOnly, query);
+  await count(connectionId, `merchant_id only, query "${query}"`, merchantOnly, query);
 
   if (total === 0) {
     console.log("\nNothing matches this merchant at all. Either the import never landed, or the");
@@ -70,7 +71,7 @@ async function main() {
 
   // What one real product actually carries. A scope filter can only match values that are
   // genuinely on the product, and this is the only way to see them rather than infer them.
-  const [sample] = (await searchProductsRaw(merchantOnly, { visitorId: VISITOR_ID, query: "", pageSize: 1 })).results ?? [];
+  const [sample] = (await searchProductsRaw(merchantOnly, { connectionId, visitorId: VISITOR_ID, query: "", pageSize: 1 })).results ?? [];
   if (!sample) return;
 
   const { externalId } = parseAcsProductId(sample.id);

@@ -1,4 +1,6 @@
 import { listProducts } from "./client";
+import type { AcsConfig } from "./config";
+import { acsWalkConfig } from "./routing";
 import type { AcsProduct } from "./types";
 import type { BrandType } from "@/lib/db/sizing-coverage";
 import { createSwrCache } from "@/lib/cache/swr-cache";
@@ -70,8 +72,10 @@ function sortCatalog(products: AcsProduct[]): AcsProduct[] {
   });
 }
 
-/** Walks the shared catalog, every tenant's documents, a page at a time. */
+/** Walks one project's catalog a page at a time: the shared one (every tenant's documents) when
+ *  `config` is undefined, or a store's own. */
 async function forEachCatalogPage(
+  config: AcsConfig | undefined,
   readMask: string | undefined,
   onPage: (products: AcsProduct[]) => Promise<void> | void,
 ): Promise<void> {
@@ -82,7 +86,7 @@ async function forEachCatalogPage(
     // Stopping quietly here would hand the caller a partial catalog as if it were whole, and a
     // mirror reconcile would then delete every document on the pages never read.
     if (page >= MAX_CATALOG_PAGES) throw new Error(`ACS catalog walk passed ${MAX_CATALOG_PAGES} pages without ending.`);
-    const response = await listProducts(pageToken, readMask ? { readMask } : undefined);
+    const response = await listProducts(pageToken, readMask || config ? { readMask, config } : undefined);
     if (response.products?.length) await onPage(response.products);
 
     if (!response.nextPageToken) return;
@@ -104,7 +108,7 @@ async function forEachConnectionPage(
   readMask: string | undefined,
   onPage: (products: AcsProduct[]) => Promise<void> | void,
 ): Promise<void> {
-  await forEachCatalogPage(readMask, async (products) => {
+  await forEachCatalogPage(await acsWalkConfig(connectionId), readMask, async (products) => {
     const mine = products.filter((product) => belongsToConnection(product, connectionId));
     if (mine.length > 0) await onPage(mine);
   });
@@ -174,24 +178,37 @@ export async function readConnectionCatalog(connectionId: string): Promise<AcsPr
 export async function reconcileMirrors(connectionIds: readonly string[]): Promise<string[]> {
   const mirror = await import("./mirror");
   const startedAt = Date.now();
-  const open = new Map(connectionIds.map((id) => [id, mirror.createMirrorReconciler(id, startedAt)]));
-  const ALL_FAILED = new Error("Every store's mirror write failed.");
-  try {
-    await forEachCatalogPage(LISTING_READ_MASK, async (products) => {
-      for (const [connectionId, reconciler] of open) {
-        const mine = products.filter((product) => belongsToConnection(product, connectionId));
-        if (mine.length > 0 && !(await reconciler.add(mine))) open.delete(connectionId);
-      }
-      if (open.size === 0) throw ALL_FAILED;
-    });
-  } catch (error) {
-    if (error !== ALL_FAILED) throw error;
+
+  // One walk per project: every store still on the shared project together, each moved store alone.
+  const byProject = new Map<string, { config: AcsConfig | undefined; stores: string[] }>();
+  for (const connectionId of connectionIds) {
+    const config = await acsWalkConfig(connectionId);
+    const key = config?.projectId ?? "";
+    const group = byProject.get(key);
+    if (group) group.stores.push(connectionId);
+    else byProject.set(key, { config, stores: [connectionId] });
   }
+
   const trusted: string[] = [];
-  for (const [connectionId, reconciler] of open) {
-    if (!(await reconciler.finish())) continue;
-    clearAcsStageFiveCache(connectionId);
-    trusted.push(connectionId);
+  for (const { config, stores } of byProject.values()) {
+    const open = new Map(stores.map((id) => [id, mirror.createMirrorReconciler(id, startedAt)]));
+    const ALL_FAILED = new Error("Every store's mirror write failed.");
+    try {
+      await forEachCatalogPage(config, LISTING_READ_MASK, async (products) => {
+        for (const [connectionId, reconciler] of open) {
+          const mine = products.filter((product) => belongsToConnection(product, connectionId));
+          if (mine.length > 0 && !(await reconciler.add(mine))) open.delete(connectionId);
+        }
+        if (open.size === 0) throw ALL_FAILED;
+      });
+    } catch (error) {
+      if (error !== ALL_FAILED) throw error;
+    }
+    for (const [connectionId, reconciler] of open) {
+      if (!(await reconciler.finish())) continue;
+      clearAcsStageFiveCache(connectionId);
+      trusted.push(connectionId);
+    }
   }
   return trusted;
 }

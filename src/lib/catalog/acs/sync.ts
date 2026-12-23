@@ -35,7 +35,7 @@ function logAcsError(op: string, connectionId: string, detail: string, err: unkn
  *
  *  Registration only has to happen once per key per process (see `ensureDynamicAttributeRegistered`'s
  *  own cache), so this is cheap on every call after the first that sees a given key. */
-async function ensureDynamicAttributesRegistered(products: AcsProduct[]): Promise<void> {
+async function ensureDynamicAttributesRegistered(connectionId: string, products: AcsProduct[]): Promise<void> {
   const keys = new Map<string, "TEXTUAL" | "NUMERICAL">();
   for (const product of products) {
     for (const [key, attribute] of Object.entries(product.attributes ?? {})) {
@@ -44,7 +44,8 @@ async function ensureDynamicAttributesRegistered(products: AcsProduct[]): Promis
     }
   }
 
-  await Promise.all([...keys].map(([key, type]) => ensureDynamicAttributeRegistered(key, type)));
+  // Registered in every project this store writes to: its own catalog may not have the key yet.
+  await Promise.all([...keys].map(([key, type]) => ensureDynamicAttributeRegistered(key, type, connectionId)));
 }
 
 const DELETE_CONCURRENCY = 20;
@@ -128,7 +129,7 @@ async function writeProducts(inputs: MapProductInput[]): Promise<void> {
   });
 
   if (writable.length > 0) {
-    await ensureDynamicAttributesRegistered(writable);
+    await ensureDynamicAttributesRegistered(inputs[0].connectionId, writable);
     await importProducts(writable);
   }
   await removeImageless(inputs[0].connectionId, imageless);

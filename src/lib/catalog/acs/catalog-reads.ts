@@ -2,6 +2,7 @@ import type { CatalogCandidate, CatalogFacets, CategoryPath } from "@/lib/retrie
 import { deleteProduct, getProduct, listProducts, markOutOfStock, searchProducts, searchProductsRaw } from "./client";
 import { isAcsConfigured } from "./config";
 import { createMirrorReconciler, listStaleMirrorIds } from "./mirror";
+import { acsWalkConfig } from "./routing";
 import {
   assertConnectionId,
   buildAcsProductId,
@@ -239,7 +240,7 @@ export async function pruneOutOfScopeAcsProducts(connectionId: string, newScope:
     let pruned = 0;
     // Safety cap, same order of magnitude as the old pgvector facets read's 5,000-row limit.
     for (let page = 0; page < 50; page++) {
-      const response = await searchProductsRaw(filter, { visitorId: SYSTEM_VISITOR_ID, query: "", pageSize: 100 });
+      const response = await searchProductsRaw(filter, { connectionId, visitorId: SYSTEM_VISITOR_ID, query: "", pageSize: 100 });
       const items = response.results ?? [];
       if (items.length === 0) break;
 
@@ -266,9 +267,10 @@ export async function deactivateAcsCatalogForRemapping(connectionId: string): Pr
   try {
     let deactivated = 0;
     const seenTokens = new Set<string>();
+    const config = await acsWalkConfig(connectionId);
     let pageToken: string | undefined;
     do {
-      const response = await listProducts(pageToken);
+      const response = await listProducts(pageToken, { config });
       const matchingIds = (response.products ?? [])
         .filter((product) => {
           const merchantIds = product.attributes?.merchant_id?.text ?? [];
@@ -326,9 +328,10 @@ export async function retireStaleAcsProducts(connectionId: string, runId: string
     let reconciled = true;
     let retired = 0;
     const seenTokens = new Set<string>();
+    const config = await acsWalkConfig(connectionId);
     let pageToken: string | undefined;
     do {
-      const response = await listProducts(pageToken);
+      const response = await listProducts(pageToken, { config });
       const owned = (response.products ?? []).filter((product) => {
         const merchantIds = product.attributes?.merchant_id?.text ?? [];
         return product.id.startsWith(`${connectionId}_`) || merchantIds.includes(connectionId);
@@ -422,11 +425,13 @@ export async function sweepAcsProductsForConnection(
   const variantIds = new Set<string>();
   const parentIds = new Set<string>();
   const seenTokens = new Set<string>();
+  const config = await acsWalkConfig(connectionId);
   let pageToken: string | undefined;
 
   do {
-    // Only what ownership and the variant-first ordering read: this walks every tenant's documents.
-    const response = await listProducts(pageToken, { readMask: OWNERSHIP_READ_MASK });
+    // Only what ownership and the variant-first ordering read: in the shared project this walks every
+    // tenant's documents; in the store's own project, only its own.
+    const response = await listProducts(pageToken, { readMask: OWNERSHIP_READ_MASK, config });
     for (const product of response.products ?? []) {
       if (ownsAcsProduct(connectionId, product)) {
         // ACS enforces this dependency: a PRIMARY cannot be deleted while any VARIANT points at it.
@@ -494,6 +499,7 @@ export async function getAcsVariantIds(connectionId: string, primaryExternalId: 
   if (!isAcsConfigured()) return [];
   const filter = `(attributes.primary_external_id: ANY("${escapeFilterLiteral(primaryExternalId)}"))`;
   const response = await searchProductsRaw(`${merchantFilterClause(connectionId)} AND ${filter}`, {
+    connectionId,
     visitorId: SYSTEM_VISITOR_ID,
     query: "",
     pageSize: 100,

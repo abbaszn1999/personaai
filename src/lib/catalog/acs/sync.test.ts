@@ -14,6 +14,9 @@ import * as catalogReads from "./catalog-reads";
 import * as attributesConfig from "./attributes-config";
 import * as mirror from "./mirror";
 
+/** The store every product in these tests belongs to. */
+const STORE = "11111111-1111-1111-1111-111111111111";
+
 function raw(overrides: Partial<RawCatalogProduct> = {}): RawCatalogProduct {
   return {
     externalId: "123",
@@ -143,8 +146,9 @@ describe("acs/sync â dynamic attribute registration", () => {
       sourceCategoryIds: ["cat-1"],
     });
 
-    expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledWith("opt_fit", "TEXTUAL");
-    expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledWith("opt_style", "TEXTUAL");
+    // Registered for the store, so it lands in every project the store writes to.
+    expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledWith("opt_fit", "TEXTUAL", STORE);
+    expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledWith("opt_style", "TEXTUAL", STORE);
     expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledTimes(2);
   });
 
@@ -167,7 +171,7 @@ describe("acs/sync â dynamic attribute registration", () => {
       },
     });
 
-    expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledWith("heel_height", "NUMERICAL");
+    expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledWith("heel_height", "NUMERICAL", STORE);
   });
 
   it("never calls the registration hook when a batch has no custom option groups", async () => {
@@ -204,7 +208,7 @@ describe("acs/sync â dynamic attribute registration", () => {
     ]);
 
     expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledTimes(1);
-    expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledWith("opt_fit", "TEXTUAL");
+    expect(attributesConfig.ensureDynamicAttributeRegistered).toHaveBeenCalledWith("opt_fit", "TEXTUAL", STORE);
   });
 });
 

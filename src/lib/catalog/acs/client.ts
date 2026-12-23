@@ -1,8 +1,17 @@
 import { addAcsSearch, type SessionMeter } from "@/lib/billing/session-meter";
 import { backgroundJobsUseWorkflows } from "@/lib/jobs/mode";
 import { getAcsAccessToken } from "./auth";
-import { branchPath, catalogPath, defaultPlacementPath, getAcsConfig } from "./config";
-import { categoryScopeFilterClause, merchantFilterClause } from "./isolation";
+import {
+  branchPath,
+  catalogPath,
+  chargeHeadersFor,
+  defaultPlacementPath,
+  getAcsConfig,
+  sharedAcsProjectId,
+  type AcsConfig,
+} from "./config";
+import { categoryScopeFilterClause, merchantFilterClause, parseAcsProductId } from "./isolation";
+import { acsReadConfig, acsWriteConfigs } from "./routing";
 import type {
   AcsImportRequestBody,
   AcsListProductsResponse,
@@ -86,7 +95,13 @@ interface FetchOptions {
   /** Once per attempt Google may bill: one that answered, or one that timed out or dropped on the
    *  way back (it may have run). A rejected attempt (429, 503, any error status) is not billed. */
   onBillable?: () => void;
+  /** The project this call works on, which it is charged to (see `chargeHeaders`). */
+  project?: string;
 }
+
+/** Names the project a call is charged to, when it is not the service account's own (see
+ *  `chargeHeadersFor`). */
+const chargeHeaders = chargeHeadersFor;
 
 async function acsFetch<T>(path: string, init: RequestInit, options: FetchOptions = {}): Promise<T> {
   const attempts = options.attempts ?? MAX_REQUEST_ATTEMPTS;
@@ -114,6 +129,7 @@ async function acsFetch<T>(path: string, init: RequestInit, options: FetchOption
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+          ...chargeHeaders(options.project),
           ...init.headers,
         },
       });
@@ -146,8 +162,31 @@ function chunk<T>(items: T[], size: number): T[][] {
 
 /** Product ids come from merchant platforms. Shopify GIDs contain `:` and `/`, so they must be
  * encoded as one REST path segment rather than being interpreted as part of the resource path. */
-function productPath(config: ReturnType<typeof getAcsConfig>, productId: string): string {
+function productPath(config: AcsConfig, productId: string): string {
   return `${branchPath(config)}/products/${encodeURIComponent(productId)}`;
+}
+
+const STORE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The store a document belongs to, read off its id (`<store>_<product>`); null for an id that does
+ *  not start with one, which goes to the shared project as every document did before. */
+function storeOf(acsProductId: string): string | null {
+  const { connectionId } = parseAcsProductId(acsProductId);
+  return acsProductId.charAt(connectionId.length) === "_" && STORE_ID_PATTERN.test(connectionId) ? connectionId : null;
+}
+
+async function writeConfigsOf(store: string | null): Promise<AcsConfig[]> {
+  return store ? acsWriteConfigs(store) : [getAcsConfig()];
+}
+
+async function readConfigOf(store: string | null): Promise<AcsConfig> {
+  return store ? acsReadConfig(store) : getAcsConfig();
+}
+
+/** The store of an ACS visitor id (`<store>:<visitor>`), or null for a system visitor. */
+function storeOfVisitor(visitorId: string): string | null {
+  const store = visitorId.slice(0, 36);
+  return visitorId.charAt(36) === ":" && /^[0-9a-f-]{36}$/i.test(store) ? store : null;
 }
 
 /**
@@ -172,64 +211,89 @@ function importsPerMinute(): number {
   return Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_IMPORTS_PER_MINUTE;
 }
 
-/** Start times of the import calls made in the last minute, oldest first. */
-const importStarts: number[] = [];
-/** Callers take slots one at a time, so a burst of parallel batches queues here rather than all
- *  reading the same free slot. */
-let importSlotQueue: Promise<void> = Promise.resolve();
+/** This process's own record of import calls, per project: start times in the last minute, oldest
+ *  first, and the queue callers take slots through one at a time, so a burst of parallel batches
+ *  waits its turn rather than all reading the same free slot. */
+interface OwnImportWindow {
+  starts: number[];
+  queue: Promise<void>;
+}
+const ownImportWindows = new Map<string, OwnImportWindow>();
 
-/** Imports a minute for every machine together when jobs run on Render Workflows: Google allows 100,
- *  and a burst of a few on top of this stays under it. */
+/** Imports a minute for every machine together when jobs run on Render Workflows: Google allows 100 per
+ *  project, and a burst of a few on top of this stays under it. */
 const DEFAULT_SHARED_IMPORTS_PER_MINUTE = 90;
 const SHARED_IMPORT_BURST = 5;
 
 let sharedLimiter: Promise<typeof import("@/lib/db/background-jobs") | null> | null = null;
 
-function sharedImportsPerMinute(): number {
-  const configured = Number(process.env.ACS_SHARED_IMPORTS_PER_MINUTE);
+/** Whether a project is the shared one every store used before having its own. */
+function isSharedProject(project: string | undefined): boolean {
+  return !project || project === sharedAcsProjectId();
+}
+
+function sharedImportsPerMinute(project: string | undefined): number {
+  const configured = Number(
+    isSharedProject(project) ? process.env.ACS_SHARED_IMPORTS_PER_MINUTE : process.env.ACS_IMPORTS_PER_MINUTE_PER_PROJECT,
+  );
   return Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_SHARED_IMPORTS_PER_MINUTE;
 }
 
-/** Waits for this machine's turn in the allowance they all share. False when the database did not
- *  answer, and the caller falls back to a limit of its own. */
-async function waitForSharedImportSlot(): Promise<boolean> {
+/** Every machine counts each project's allowance under one name. The shared project keeps the name it
+ *  always had, so servers on the old and the new code count together while a release rolls out. */
+function importAllowanceName(project: string | undefined): string {
+  return isSharedProject(project) ? "acs-imports" : `acs-imports:${project}`;
+}
+
+/** Waits for this machine's turn in the project's allowance all machines share. False when the
+ *  database did not answer, and the caller falls back to a limit of its own. */
+async function waitForSharedImportSlot(project: string | undefined): Promise<boolean> {
   // Loaded on first use, and once: this module also serves scripts with no database settings.
   sharedLimiter ??= import("@/lib/db/background-jobs").catch(() => null);
   const limiter = await sharedLimiter;
-  const waitMs = limiter && (await limiter.reserveRateSlot("acs-imports", sharedImportsPerMinute(), SHARED_IMPORT_BURST));
+  const waitMs =
+    limiter &&
+    (await limiter.reserveRateSlot(importAllowanceName(project), sharedImportsPerMinute(project), SHARED_IMPORT_BURST));
   if (waitMs === null) return false;
   if (waitMs > 0) await sleep(waitMs);
   return true;
 }
 
-/** Waits until starting one more import call keeps within the import quota: the allowance shared by
- *  every machine when jobs run on Workflows, otherwise this process's own `importsPerMinute()`. */
-export async function acquireImportSlot(): Promise<void> {
-  if (backgroundJobsUseWorkflows() && (await waitForSharedImportSlot())) return;
-  return acquireOwnImportSlot();
+/** Waits until starting one more import call into this project keeps within its import quota: the
+ *  allowance shared by every machine when jobs run on Workflows, otherwise this process's own
+ *  `importsPerMinute()`. Each project has its own allowance; no project given means the shared one. */
+export async function acquireImportSlot(project?: string): Promise<void> {
+  if (backgroundJobsUseWorkflows() && (await waitForSharedImportSlot(project))) return;
+  return acquireOwnImportSlot(project);
 }
 
-function acquireOwnImportSlot(): Promise<void> {
-  const slot = importSlotQueue.then(async () => {
+function acquireOwnImportSlot(project: string | undefined): Promise<void> {
+  const name = importAllowanceName(project);
+  let window = ownImportWindows.get(name);
+  if (!window) {
+    window = { starts: [], queue: Promise.resolve() };
+    ownImportWindows.set(name, window);
+  }
+  const own = window;
+  const slot = own.queue.then(async () => {
     const limit = importsPerMinute();
     for (;;) {
       const now = Date.now();
-      while (importStarts.length > 0 && now - importStarts[0] >= IMPORT_WINDOW_MS) importStarts.shift();
-      if (importStarts.length < limit) {
-        importStarts.push(now);
+      while (own.starts.length > 0 && now - own.starts[0] >= IMPORT_WINDOW_MS) own.starts.shift();
+      if (own.starts.length < limit) {
+        own.starts.push(now);
         return;
       }
-      await sleep(importStarts[0] + IMPORT_WINDOW_MS - now);
+      await sleep(own.starts[0] + IMPORT_WINDOW_MS - now);
     }
   });
-  importSlotQueue = slot.catch(() => undefined);
+  own.queue = slot.catch(() => undefined);
   return slot;
 }
 
 /** Test hook: forgets every recorded import start. */
 export function resetImportSlotsForTests(): void {
-  importStarts.length = 0;
-  importSlotQueue = Promise.resolve();
+  ownImportWindows.clear();
 }
 
 /**
@@ -242,30 +306,44 @@ export function resetImportSlotsForTests(): void {
  * Every product must already carry the `merchant_id` attribute from the mapper — this function
  * does not add it, since it has no per-product connection context of its own once given a flat
  * `AcsProduct[]`. Callers must build products via `rawCatalogProductToAcsProduct`, never by hand.
+ *
+ * Each store's documents go to every project the store writes to (`acsWriteConfigs`): its own, or both
+ * its own and the shared one while it is filling. A store is read off each document's id.
  */
 export async function importProducts(products: AcsProduct[]): Promise<void> {
-  const config = getAcsConfig();
-  const batches = chunk(products, IMPORT_BATCH_SIZE);
+  const byStore = new Map<string | null, AcsProduct[]>();
+  for (const product of products) {
+    const store = storeOf(product.id);
+    const list = byStore.get(store);
+    if (list) list.push(product);
+    else byStore.set(store, [product]);
+  }
 
-  for (const batch of batches) {
-    const body: AcsImportRequestBody = {
-      inputConfig: { productInlineSource: { products: batch } },
-      reconciliationMode: "INCREMENTAL",
-    };
-    await acquireImportSlot();
-    const operation = await acsFetch<AcsOperation>(
-      `${branchPath(config)}/products:import`,
-      { method: "POST", body: JSON.stringify(body) },
-      { attempts: IMPORT_REQUEST_ATTEMPTS }
-    );
+  for (const [store, documents] of byStore) {
+    const targets = await writeConfigsOf(store);
+    for (const batch of chunk(documents, IMPORT_BATCH_SIZE)) {
+      const body: AcsImportRequestBody = {
+        inputConfig: { productInlineSource: { products: batch } },
+        reconciliationMode: "INCREMENTAL",
+      };
+      let rejected = 0;
+      for (const config of targets) {
+        await acquireImportSlot(config.projectId);
+        const operation = await acsFetch<AcsOperation>(
+          `${branchPath(config)}/products:import`,
+          { method: "POST", body: JSON.stringify(body) },
+          { attempts: IMPORT_REQUEST_ATTEMPTS, project: config.projectId },
+        );
+        rejected = Math.max(rejected, await awaitImportOperation(operation, config.projectId));
+      }
 
-    const rejected = await awaitImportOperation(operation);
-    await withMirror(async (mirror) => {
-      await mirror.mirrorImported(batch);
-      // The rejected documents are not identifiable from the samples, so the mirror is re-checked
-      // against ACS instead of trusted to have them right.
-      if (rejected > 0) await mirror.mirrorUntrusted(batch);
-    });
+      await withMirror(async (mirror) => {
+        await mirror.mirrorImported(batch);
+        // The rejected documents are not identifiable from the samples, so the mirror is re-checked
+        // against ACS instead of trusted to have them right.
+        if (rejected > 0) await mirror.mirrorUntrusted(batch);
+      });
+    }
   }
 }
 
@@ -294,7 +372,7 @@ const IMPORT_POLL_INTERVAL_MS = 1_000;
  * an index holding nothing. Failing here instead lets `syncProductsToAcs` report the batch as
  * failed, which is what leaves its messages on the queue to be retried.
  */
-async function awaitImportOperation(operation: AcsOperation): Promise<number> {
+async function awaitImportOperation(operation: AcsOperation, project?: string): Promise<number> {
   const deadline = Date.now() + IMPORT_POLL_TIMEOUT_MS;
   let current = operation;
 
@@ -303,7 +381,7 @@ async function awaitImportOperation(operation: AcsOperation): Promise<number> {
     if (Date.now() > deadline) throw new Error(`ACS import ${current.name} did not finish within ${IMPORT_POLL_TIMEOUT_MS}ms`);
 
     await sleep(IMPORT_POLL_INTERVAL_MS);
-    current = await acsFetch<AcsOperation>(current.name, { method: "GET" });
+    current = await acsFetch<AcsOperation>(current.name, { method: "GET" }, { project });
   }
 
   if (current.error) throw new Error(`ACS import failed: ${current.error.message ?? JSON.stringify(current.error)}`);
@@ -329,10 +407,19 @@ export type AcsProductPatch = Partial<AcsProduct> & Pick<AcsProduct, "id">;
  *  Supabase upsert. `updateMask` is a comma-joined list of top-level field paths; omit it to
  *  replace the whole product (rare — most callers want a mask). */
 export async function patchProduct(product: AcsProductPatch, updateMask?: string[]): Promise<void> {
-  const config = getAcsConfig();
-  const name = productPath(config, product.id);
+  const store = storeOf(product.id);
+  const [targets, read] = await Promise.all([writeConfigsOf(store), readConfigOf(store)]);
   const query = updateMask?.length ? `?updateMask=${encodeURIComponent(updateMask.join(","))}` : "";
-  await acsFetch(`${name}${query}`, { method: "PATCH", body: JSON.stringify(product) });
+  for (const config of targets) {
+    try {
+      await acsFetch(`${productPath(config, product.id)}${query}`, { method: "PATCH", body: JSON.stringify(product) }, { project: config.projectId });
+    } catch (err) {
+      // A store that is filling may not have this product in its new project yet. It arrives there
+      // with the rest of the catalog, written as the store has it then, so the edit is not lost.
+      const notYetThere = config.projectId !== read.projectId && err instanceof AcsApiError && err.status === 404;
+      if (!notYetThere) throw err;
+    }
+  }
 }
 
 /**
@@ -357,14 +444,14 @@ export async function markOutOfStock(acsProductId: string): Promise<void> {
  * `deleteAllAcsProductsForConnection`).
  */
 export async function deleteProduct(acsProductId: string): Promise<boolean> {
-  const config = getAcsConfig();
-  let removed: boolean;
-  try {
-    await acsFetch(productPath(config, acsProductId), { method: "DELETE" });
-    removed = true;
-  } catch (err) {
-    if (!(err instanceof AcsApiError && err.status === 404)) throw err;
-    removed = false;
+  let removed = false;
+  for (const config of await writeConfigsOf(storeOf(acsProductId))) {
+    try {
+      await acsFetch(productPath(config, acsProductId), { method: "DELETE" }, { project: config.projectId });
+      removed = true;
+    } catch (err) {
+      if (!(err instanceof AcsApiError && err.status === 404)) throw err;
+    }
   }
   await withMirror((mirror) => mirror.mirrorDeleted(acsProductId));
   return removed;
@@ -373,18 +460,21 @@ export async function deleteProduct(acsProductId: string): Promise<boolean> {
 /**
  * Reads products from ProductService itself rather than the search index. The latter is
  * eventually consistent, so it cannot be the source of truth for destructive cleanup.
+ *
+ * `config` is the project to list: the shared one unless given. A store's own walk passes
+ * `acsReadConfig(store)`.
  */
 export async function listProducts(
   pageToken?: string,
-  options: { readMask?: string } = {},
+  options: { readMask?: string; config?: AcsConfig } = {},
 ): Promise<AcsListProductsResponse> {
-  const config = getAcsConfig();
+  const config = options.config ?? getAcsConfig();
   // ProductService otherwise applies a narrow default read mask that omits type, parent,
   // availability and custom attributes, so the default here is everything. A caller that knows
   // exactly which fields it reads (the Stage 5 mirror) can name them and page less data.
   const params = new URLSearchParams({ pageSize: "1000", readMask: options.readMask ?? "*" });
   if (pageToken) params.set("pageToken", pageToken);
-  return acsFetch<AcsListProductsResponse>(`${branchPath(config)}/products?${params}`, { method: "GET" });
+  return acsFetch<AcsListProductsResponse>(`${branchPath(config)}/products?${params}`, { method: "GET" }, { project: config.projectId });
 }
 
 /** Single-item lookup, used by the catalog-reads and sync paths to read back what ACS already
@@ -392,9 +482,9 @@ export async function listProducts(
  *  all) before deciding how to write it. Returns `null` on a 404 rather than throwing — "doesn't
  *  exist yet" is an expected, ordinary outcome for every caller of this function. */
 export async function getProduct(acsProductId: string): Promise<AcsProduct | null> {
-  const config = getAcsConfig();
+  const config = await readConfigOf(storeOf(acsProductId));
   try {
-    return await acsFetch<AcsProduct>(productPath(config, acsProductId), { method: "GET" });
+    return await acsFetch<AcsProduct>(productPath(config, acsProductId), { method: "GET" }, { project: config.projectId });
   } catch (err) {
     if (err instanceof AcsApiError && err.status === 404) return null;
     throw err;
@@ -506,10 +596,11 @@ export async function searchProducts(options: SearchOptions): Promise<AcsSearchR
  */
 export async function searchProductsRaw(
   filter: string,
-  options: Pick<SearchOptions, "visitorId" | "query" | "pageSize" | "pageCategories" | "pageToken">,
+  options: Pick<SearchOptions, "connectionId" | "visitorId" | "query" | "pageSize" | "pageCategories" | "pageToken">,
   fetchOptions: FetchOptions = {}
 ): Promise<AcsSearchResponse> {
-  const config = getAcsConfig();
+  // The store's own project once it has moved; the shared one until then.
+  const config = await acsReadConfig(options.connectionId);
 
   const body: AcsSearchRequest = {
     placement: defaultPlacementPath(config),
@@ -525,7 +616,7 @@ export async function searchProductsRaw(
   return acsFetch<AcsSearchResponse>(
     `${defaultPlacementPath(config)}:search`,
     { method: "POST", body: JSON.stringify(body) },
-    fetchOptions
+    { ...fetchOptions, project: config.projectId }
   );
 }
 
@@ -536,9 +627,17 @@ export async function searchProductsRaw(
  * connection-namespaced (see `buildAcsVisitorId`) and on `productDetails` already referencing
  * connection-namespaced product ids (see `buildAcsProductId`), so there is nothing to enforce at
  * this call site.
+ *
+ * Written where the store's shoppers search (its read project), so Google learns from them there. The
+ * store is read off the visitor id; a visitor id without one goes to the shared project.
  */
 export async function writeUserEvent(event: AcsUserEvent): Promise<void> {
-  const config = getAcsConfig();
+  const store = storeOfVisitor(event.visitorId);
+  const config = store ? await acsReadConfig(store) : getAcsConfig();
   const body: AcsUserEvent = { ...event, eventTime: event.eventTime ?? new Date().toISOString() };
-  await acsFetch(`${catalogPath(config)}/userEvents:write`, { method: "POST", body: JSON.stringify(body) });
+  await acsFetch(
+    `${catalogPath(config)}/userEvents:write`,
+    { method: "POST", body: JSON.stringify(body) },
+    { project: config.projectId },
+  );
 }

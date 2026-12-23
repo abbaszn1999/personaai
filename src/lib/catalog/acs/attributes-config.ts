@@ -1,6 +1,7 @@
 import { getAcsAccessToken } from "./auth";
-import { catalogPath, getAcsConfig, isAcsConfigured } from "./config";
+import { catalogPath, chargeHeadersFor, getAcsConfig, isAcsConfigured, type AcsConfig } from "./config";
 import { MERCHANT_ID_ATTRIBUTE } from "./isolation";
+import { acsWriteConfigs } from "./routing";
 import { FIT_INDEX_ATTRIBUTES } from "@/lib/sizing/fit-index";
 
 /**
@@ -267,33 +268,45 @@ const registeredDynamicAttributeKeys = new Set<string>();
  */
 export async function ensureDynamicAttributeRegistered(
   attributeName: string,
-  type: "TEXTUAL" | "NUMERICAL" = "TEXTUAL"
+  type: "TEXTUAL" | "NUMERICAL" = "TEXTUAL",
+  /** The store whose documents carry it: registered in every project the store writes to. Without one,
+   *  the shared project. */
+  connectionId?: string,
 ): Promise<void> {
   const key = catalogAttributeKey(attributeName);
-  if (registeredDynamicAttributeKeys.has(key) || !isAcsConfigured()) return;
+  if (!isAcsConfigured()) return;
+  const configs = connectionId ? await acsWriteConfigs(connectionId) : [getAcsConfig()];
+  await Promise.all(configs.map((config) => ensureRegisteredIn(config, key, type)));
+}
+
+function ensureRegisteredIn(config: AcsConfig, key: string, type: "TEXTUAL" | "NUMERICAL"): Promise<void> {
+  // Each project's catalog has its own attributes config, so what is known registered is per project.
+  const known = `${config.projectId}|${key}`;
+  if (registeredDynamicAttributeKeys.has(known)) return Promise.resolve();
 
   // Batches import in parallel, so two can meet the same new key at once. One registration is sent
   // and the other waits on it: two concurrent writes to the same attributes config can be refused
   // as a conflict, and a 409 here is read as "already registered".
-  const inFlight = registeringDynamicAttributeKeys.get(key);
+  const inFlight = registeringDynamicAttributeKeys.get(known);
   if (inFlight) return inFlight;
-  const registration = registerDynamicAttribute(key, type).finally(() => {
-    registeringDynamicAttributeKeys.delete(key);
+  const registration = registerDynamicAttribute(config, key, type).finally(() => {
+    registeringDynamicAttributeKeys.delete(known);
   });
-  registeringDynamicAttributeKeys.set(key, registration);
+  registeringDynamicAttributeKeys.set(known, registration);
   return registration;
 }
 
-/** Registrations being sent right now, by key, so a concurrent caller joins one instead of racing it. */
+/** Registrations being sent right now, by project and key, so a concurrent caller joins one instead
+ *  of racing it. */
 const registeringDynamicAttributeKeys = new Map<string, Promise<void>>();
 
-async function registerDynamicAttribute(key: string, type: "TEXTUAL" | "NUMERICAL"): Promise<void> {
+async function registerDynamicAttribute(config: AcsConfig, key: string, type: "TEXTUAL" | "NUMERICAL"): Promise<void> {
   try {
     const token = await getAcsAccessToken();
-    const url = `https://retail.googleapis.com/v2/${catalogPath(getAcsConfig())}/attributesConfig:addCatalogAttribute`;
+    const url = `https://retail.googleapis.com/v2/${catalogPath(config)}/attributesConfig:addCatalogAttribute`;
     const res = await fetch(url, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...chargeHeadersFor(config.projectId) },
       body: JSON.stringify({
         catalogAttribute: {
           key,
@@ -309,7 +322,7 @@ async function registerDynamicAttribute(key: string, type: "TEXTUAL" | "NUMERICA
     });
 
     if (res.ok || res.status === 409) {
-      registeredDynamicAttributeKeys.add(key);
+      registeredDynamicAttributeKeys.add(`${config.projectId}|${key}`);
       return;
     }
 
