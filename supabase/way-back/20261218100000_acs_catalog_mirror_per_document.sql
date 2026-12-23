@@ -1,9 +1,20 @@
 -- The way back from supabase/migrations/20261218100000_acs_catalog_mirror_per_product.sql: turns
 -- acs_catalog_mirror back into one row per document, as it was before, in place and in one transaction,
 -- with its indexes, totals triggers and functions as they were. Nothing applies this on its own: it is
--- run by hand, as a one-off pg_cron job like the migration (it takes minutes; see
--- Documentation/Scalability/CATALOG_COPY_PLAN.md, section 9), together with a deploy of the code from
--- before.
+-- run by hand, together with a deploy of the code from before (main before bb8ab8e).
+--
+-- How to run it. It takes minutes, longer than the Supabase API lets a request run, so it runs inside
+-- the database as a one-off pg_cron job, at a quiet hour with no publish running:
+--
+--   select cron.schedule('acs-catalog-mirror-way-back',
+--     to_char(now() at time zone 'GMT' + interval '2 minutes', 'FMMI FMHH24 FMDD FMMM') || ' *',
+--     $job$ begin; set local statement_timeout = 0; <this whole file> commit; $job$);
+--
+-- Then `select status, return_message from cron.job_run_details where jobid = <its id>;` shows
+-- `succeeded` and `COMMIT`, or the error, in which case nothing changed; remove the job with
+-- `select cron.unschedule(<its id>);`. Measure its temporary files and write-ahead log on persona-dev
+-- first, against production's free disk: about 2.5 GB is needed (the forward migration once filled
+-- production's disk this way, 20 December 2026).
 --
 -- Every document keeps everything the old shape held, so the old rows come back exactly; the re-check
 -- against ACS at the end then brings them up to date with anything written meanwhile.
