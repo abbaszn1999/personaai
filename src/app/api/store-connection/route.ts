@@ -31,6 +31,7 @@ import {
 } from "@/lib/woocommerce/client";
 import { purgeConnectionFromQueue } from "@/lib/db/catalog-queue";
 import { deleteAllAcsProductsForConnection } from "@/lib/catalog/acs/catalog-reads";
+import { claimProjectForNewStore, ownServingProject } from "@/lib/catalog/acs/store-projects";
 import { parseSkuParentOverrides } from "@/lib/catalog/category-parents";
 import { DEFAULT_SIZE_SETTINGS, parseSizeSettings } from "@/lib/sizing/size-types";
 import { deriveWebhookSecret } from "@/lib/utils/internal-auth";
@@ -253,6 +254,12 @@ export async function POST(req: NextRequest) {
       return Response.json({ error: "Failed to connect store" }, { status: 500 });
     }
 
+    // A new store takes a ready Google project of its own from stock. Never fails the connect: with the
+    // stock empty, the stock keeper hands it the next ready project.
+    await claimProjectForNewStore(row.id, row.catalogSyncStatus).catch((error) =>
+      console.error("[store-connection POST] could not hand the store a Google project", row.id, error),
+    );
+
     // Deliberately does not start indexing. A merchant's catalog is usually much larger than the
     // part an agent should sell from, and enrichment is billed per product, so connecting a
     // 100,000-product store would spend the cost of the whole catalog before anyone had said
@@ -443,9 +450,14 @@ export async function DELETE() {
           console.log(`[store-connection DELETE] purged ${purged} queued message(s) for ${existing.id}`);
         }
 
-        const deleted = await deleteAllAcsProductsForConnection(existing.id);
-        if (deleted > 0) {
-          console.log(`[store-connection DELETE] deleted ${deleted} ACS product(s) for ${existing.id}`);
+        // A store on its own Google project needs no deleting here: once its connection is gone, the
+        // project is emptied in one go and returned to stock (acs/stock.ts). A store still on the shared
+        // project, or moving off it, has its products there deleted one by one.
+        if (!(await ownServingProject(existing.id))) {
+          const deleted = await deleteAllAcsProductsForConnection(existing.id);
+          if (deleted > 0) {
+            console.log(`[store-connection DELETE] deleted ${deleted} ACS product(s) for ${existing.id}`);
+          }
         }
       } catch (err) {
         console.error("[store-connection DELETE cleanup]", existing.id, err);

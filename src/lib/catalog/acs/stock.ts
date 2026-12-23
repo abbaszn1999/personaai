@@ -1,10 +1,12 @@
 import {
   listAcsProjects,
+  listNewStoresWithoutProject,
   recordProjectError,
   retryFailedProject,
   updateProjectUsage,
   type AcsProjectRow,
 } from "@/lib/db/acs-projects";
+import { claimProjectForNewStore } from "./store-projects";
 import { db } from "@/lib/supabase/server";
 import { sendAcsAlert } from "./alerts";
 import { storeProjectsEnabled } from "./config";
@@ -16,8 +18,9 @@ import { AcsLimitError, advanceStoreProject, startStoreProject, wipeStoreProject
  *
  * 1. empties the projects whose store left and puts them back in stock;
  * 2. carries on preparing the projects not ready yet;
- * 3. starts new ones until `ACS_RESERVE_SIZE` projects are ready or being prepared;
- * 4. about once an hour, reads every store's search limit and busiest minute, and asks Google for more
+ * 3. hands a ready project to each new store that connected while the stock was empty;
+ * 4. starts new ones until `ACS_RESERVE_SIZE` projects are ready or being prepared;
+ * 5. about once an hour, reads every store's search limit and busiest minute, and asks Google for more
  *    before a store runs short.
  *
  * A Google limit only a person can raise (a full billing account or organization) stops new projects:
@@ -50,6 +53,8 @@ function reserveSize(): number {
 export interface StockReport {
   wiped: number;
   advanced: number;
+  /** New stores handed a project that had been waiting for one. */
+  assigned: number;
   started: number;
   ready: number;
   preparing: number;
@@ -133,7 +138,7 @@ async function watchLimits(projects: AcsProjectRow[]): Promise<number> {
 
 export async function runAcsStock(): Promise<StockReport | null> {
   if (!provisioningConfigured()) return null;
-  const report: StockReport = { wiped: 0, advanced: 0, started: 0, ready: 0, preparing: 0, failed: 0, watched: 0, limit: null };
+  const report: StockReport = { wiped: 0, advanced: 0, assigned: 0, started: 0, ready: 0, preparing: 0, failed: 0, watched: 0, limit: null };
 
   // 1. Projects whose store left go back to stock.
   for (const project of (await listAcsProjects()).filter((row) => row.status === "wiping")) {
@@ -158,7 +163,13 @@ export async function runAcsStock(): Promise<StockReport | null> {
     if (outcome.limit) report.limit = outcome.limit;
   }
 
-  // 4. Top up the stock, unless a Google limit stands in the way.
+  // 4. New stores that connected while the stock was empty take the projects now ready.
+  for (const connectionId of await listNewStoresWithoutProject()) {
+    if (!(await claimProjectForNewStore(connectionId, "idle"))) break;
+    report.assigned += 1;
+  }
+
+  // 5. Top up the stock, unless a Google limit stands in the way.
   let projects = await listAcsProjects();
   const count = (status: string) => projects.filter((row) => row.status === status).length;
   while (!report.limit && count("ready") + count("preparing") < reserveSize() && report.started < MAX_NEW_PER_RUN) {

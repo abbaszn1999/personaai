@@ -414,12 +414,11 @@ function errorText(error: unknown): string {
  * The project is reused rather than deleted: a deleted project still counts against the organization's
  * limit for 30 days. Its catalog settings, search switch and search limit all stay.
  */
-export async function wipeStoreProject(projectId: string): Promise<void> {
-  const row = await getAcsProject(projectId);
-  if (!row || row.status !== "wiping") return;
+/** Deletes every product in one store project at once, and waits until Google has. For a store's own
+ *  project only: its whole catalog is that one store's. */
+export async function purgeStoreProjectProducts(projectId: string): Promise<void> {
   const config = acsConfigFor(projectId);
   const { token, headers } = await retailHeaders(projectId);
-
   const purge = await call<Operation>("delete every product", `${RETAIL}/${branchPath(config)}/products:purge`, {
     method: "POST",
     token,
@@ -434,6 +433,14 @@ export async function wipeStoreProject(projectId: string): Promise<void> {
     current = await call<Operation>("delete every product", `${RETAIL}/${current.name}`, { method: "GET", ...(await retailHeaders(projectId)) });
   }
   if (current.error) throw new Error(`delete every product: ${current.error.message ?? "failed"}`);
+}
+
+export async function wipeStoreProject(projectId: string): Promise<void> {
+  const row = await getAcsProject(projectId);
+  if (!row || row.status !== "wiping") return;
+  const { token, headers } = await retailHeaders(projectId);
+
+  await purgeStoreProjectProducts(projectId);
 
   await call("delete every shopper event", `${RETAIL}/projects/${projectId}/locations/global/catalogs/default_catalog/userEvents:purge`, {
     method: "POST",

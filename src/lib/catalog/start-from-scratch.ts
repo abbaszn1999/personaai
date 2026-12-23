@@ -1,4 +1,6 @@
 import { sweepAcsProductsForConnection } from "@/lib/catalog/acs/catalog-reads";
+import { purgeStoreProjectProducts } from "@/lib/catalog/acs/provision";
+import { ownServingProject } from "@/lib/catalog/acs/store-projects";
 import { clearAcsStageFiveCache } from "@/lib/catalog/acs/stage-five-listing";
 import { clearGeneratedStageFiveCache } from "@/lib/catalog/acs/stage-five-preview";
 import { markPathConfigStale } from "@/lib/catalog/path-config/rebuild";
@@ -111,6 +113,11 @@ export async function cleanAcsAfterReset(connectionId: string): Promise<SetupRes
   };
 
   try {
+    // A store on its own Google project has every product there deleted in one go, in minutes even
+    // for a large catalog. The sweep below then proves nothing is left, as it does for every store.
+    const ownProject = await ownServingProject(connectionId);
+    if (ownProject) await purgeStoreProjectProducts(ownProject);
+
     // Finished means a listing found nothing of this store left. ListProducts is ACS's source of
     // truth, so a sweep that deleted everything is followed by one more to prove it, which also
     // catches a document written while the first was running.

@@ -8,7 +8,16 @@ const retryFailedProject = vi.fn(async (id: string) => {
   return true;
 });
 const recordProjectError = vi.fn<(id: string, reason: string) => Promise<void>>(async () => undefined);
+let waitingStores: string[] = [];
+const claimProjectForNewStore = vi.fn(async (connectionId: string) => {
+  const ready = rows.find((row) => row.status === "ready");
+  if (!ready) return null;
+  rows = rows.map((row) => (row === ready ? { ...row, status: "serving", connection_id: connectionId } : row));
+  return ready.project_id;
+});
+vi.mock("./store-projects", () => ({ claimProjectForNewStore: (id: string) => claimProjectForNewStore(id) }));
 vi.mock("@/lib/db/acs-projects", () => ({
+  listNewStoresWithoutProject: async () => waitingStores,
   listAcsProjects: async () => rows.map((row) => ({ ...row })),
   updateProjectUsage: (id: string, usage: Record<string, unknown>) => updateProjectUsage(id, usage),
   retryFailedProject: (id: string) => retryFailedProject(id),
@@ -87,6 +96,7 @@ const saved = { ...process.env };
 
 beforeEach(() => {
   rows = [];
+  waitingStores = [];
   nextId = 0;
   vi.clearAllMocks();
   process.env.ACS_STORES_FOLDER_ID = "123";
@@ -113,6 +123,17 @@ describe("the stock keeper", () => {
     expect(wipeStoreProject).toHaveBeenCalledWith("ps-left");
     expect(startStoreProject).not.toHaveBeenCalled();
     expect(report).toMatchObject({ wiped: 1, ready: 1, started: 0 });
+  });
+
+  it("hands a new store waiting since the stock was empty the next ready project, then tops the stock up again", async () => {
+    rows = [project("ps-ready", "ready")];
+    waitingStores = ["22222222-2222-2222-2222-222222222222"];
+
+    const report = await runAcsStock();
+
+    expect(claimProjectForNewStore).toHaveBeenCalledWith("22222222-2222-2222-2222-222222222222");
+    expect(rows.find((row) => row.project_id === "ps-ready")?.status).toBe("serving");
+    expect(report).toMatchObject({ assigned: 1, started: 1, ready: 1 });
   });
 
   it("tops the stock up to its target, at most two new projects in one run", async () => {

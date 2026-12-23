@@ -230,6 +230,19 @@ export async function updateProjectUsage(projectId: string, usage: Record<string
   if (error) throw new AcsProjectsError("updateProjectUsage", error);
 }
 
+/** Connected stores that have never published and have no project yet: new stores that connected while
+ *  the stock was empty. Stores that already published are moved by hand, never handed a project here. */
+export async function listNewStoresWithoutProject(): Promise<string[]> {
+  const [{ data: stores, error: storesError }, { data: taken, error: takenError }] = await Promise.all([
+    db.from("store_connections").select("id").eq("status", "connected").eq("catalog_sync_status", "idle"),
+    db.from("acs_projects").select("connection_id").not("connection_id", "is", null),
+  ]);
+  if (storesError) throw new AcsProjectsError("listNewStoresWithoutProject", storesError);
+  if (takenError) throw new AcsProjectsError("listNewStoresWithoutProject", takenError);
+  const withProject = new Set((taken ?? []).map((row) => String(row.connection_id)));
+  return (stores ?? []).map((row) => String(row.id)).filter((id) => !withProject.has(id));
+}
+
 /** Projects by stage, for the stock keeper. */
 export async function countAcsProjectsByStatus(): Promise<Record<AcsProjectStatus, number>> {
   const counts: Record<AcsProjectStatus, number> = {
