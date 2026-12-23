@@ -4,6 +4,7 @@ import {
   deleteProduct,
   getProduct,
   importProducts,
+  listProducts,
   patchProduct,
   resetImportSlotsForTests,
   searchProducts,
@@ -106,6 +107,17 @@ describe("single-product resource paths", () => {
     const url = String(fetchSpy.mock.calls[0][0]);
     expect(url).toContain(`/products/${encodedId}`);
     expect(url).not.toContain("gid://");
+  });
+
+  it("lists a product's variants with ProductService's own filter, encoded in the query", async () => {
+    const fetchSpy = mockFetch();
+
+    await listProducts(undefined, { readMask: "id", filter: `primary_product_id = "${shopifyId}"` });
+
+    const url = new URL(String(fetchSpy.mock.calls[0][0]));
+    expect(url.pathname).toMatch(/\/branches\/0\/products$/);
+    expect(url.searchParams.get("filter")).toBe(`primary_product_id = "${shopifyId}"`);
+    expect(url.searchParams.get("readMask")).toBe("id");
   });
 });
 

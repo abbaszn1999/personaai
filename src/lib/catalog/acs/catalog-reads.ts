@@ -481,24 +481,33 @@ export async function getAcsProductSourceCategoryIds(connectionId: string, exter
 }
 
 /**
- * The ACS ids of every `VARIANT` child a product's own `map-product.ts` may have written for it —
- * found by `primary_external_id` rather than by reconstructing each variant's own external id
- * (which the caller here, a webhook delete or an out-of-scope downgrade, usually does not have).
+ * The ACS ids of every `VARIANT` child a product's own `map-product.ts` may have written for it, for a
+ * caller that knows only the product (a webhook delete, an out-of-scope downgrade).
  *
- * A `browseAll`-style scoped search rather than a full-catalog listing: bounded to this one
- * merchant and this one product, so a single-product downgrade never has to walk the shared
- * catalog the way `deleteAllAcsProductsForConnection` does for a whole-connection sweep. One page
- * of 100 is generous headroom past any real storefront's colour/size matrix.
+ * Read from Google's product list filtered by parent (`primary_product_id`), never from search. Search
+ * answers with products, not their variants, so a search for the children found the product itself at
+ * most: a deleted product's sizes stayed in stock, and the chat's in-stock search kept finding it
+ * (seen against Google on 23 December 2026). The list is exact and immediate, and bounded to this one
+ * product, so nothing walks the shared catalog.
  */
 export async function getAcsVariantIds(connectionId: string, primaryExternalId: string): Promise<string[]> {
   if (!isAcsConfigured()) return [];
-  const filter = `(attributes.primary_external_id: ANY("${escapeFilterLiteral(primaryExternalId)}"))`;
-  const response = await searchProductsRaw(`${merchantFilterClause(connectionId)} AND ${filter}`, {
-    visitorId: SYSTEM_VISITOR_ID,
-    query: "",
-    pageSize: 100,
-  });
-  return (response.results ?? []).map((item) => item.id);
+  const primaryId = buildAcsProductId(connectionId, primaryExternalId);
+  const filter = `primary_product_id = "${escapeFilterLiteral(primaryId)}"`;
+  const ids: string[] = [];
+  const seenTokens = new Set<string>();
+  let pageToken: string | undefined;
+  do {
+    const response = await listProducts(pageToken, { readMask: "id", filter });
+    for (const product of response.products ?? []) {
+      // The id carries the store, so this can only ever touch this store's records.
+      if (product.id !== primaryId && product.id.startsWith(`${connectionId}_`)) ids.push(product.id);
+    }
+    pageToken = response.nextPageToken;
+    if (pageToken && seenTokens.has(pageToken)) throw new Error("ACS ListProducts returned a repeated page token");
+    if (pageToken) seenTokens.add(pageToken);
+  } while (pageToken);
+  return ids;
 }
 
 /** Marks a product — and every `VARIANT` child `map-product.ts` may have written for it — out of
