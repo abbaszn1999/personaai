@@ -1,5 +1,5 @@
 import { assignStoreProject, getStoreProject, setStoreProjectServing } from "@/lib/db/acs-projects";
-import { storeProjectsEnabled } from "./config";
+import { sharedAcsProjectId, storeProjectsEnabled } from "./config";
 import { forgetAcsRoutes } from "./routing";
 
 /**
@@ -15,7 +15,10 @@ import { forgetAcsRoutes } from "./routing";
  * (the stock keeper hands it the next ready one) or store projects are off.
  */
 export async function claimProjectForNewStore(connectionId: string, catalogSyncStatus: string): Promise<string | null> {
-  if (!storeProjectsEnabled() || catalogSyncStatus !== "idle") return null;
+  if (!storeProjectsEnabled()) return null;
+  // Once the shared project is retired there is nothing to fall back to: every store needs its own,
+  // whatever its catalog's state.
+  if (catalogSyncStatus !== "idle" && sharedAcsProjectId()) return null;
   const existing = await getStoreProject(connectionId);
   if (existing) return existing.projectId;
   const projectId = await assignStoreProject(connectionId);

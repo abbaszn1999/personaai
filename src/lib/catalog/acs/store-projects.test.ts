@@ -13,10 +13,12 @@ import { claimProjectForNewStore, ownServingProject } from "./store-projects";
 
 const STORE = "11111111-1111-1111-1111-111111111111";
 const savedFolder = process.env.ACS_STORES_FOLDER_ID;
+const savedSharedProject = process.env.ACS_PROJECT_ID;
 
 describe("a store's own project", () => {
   beforeEach(() => {
     process.env.ACS_STORES_FOLDER_ID = "123";
+    process.env.ACS_PROJECT_ID = "shared-project";
     getStoreProject.mockReset().mockResolvedValue(null);
     assignStoreProject.mockReset().mockResolvedValue("ps-new");
     setStoreProjectServing.mockReset().mockResolvedValue(true);
@@ -25,6 +27,8 @@ describe("a store's own project", () => {
   afterEach(() => {
     if (savedFolder === undefined) delete process.env.ACS_STORES_FOLDER_ID;
     else process.env.ACS_STORES_FOLDER_ID = savedFolder;
+    if (savedSharedProject === undefined) delete process.env.ACS_PROJECT_ID;
+    else process.env.ACS_PROJECT_ID = savedSharedProject;
   });
 
   it("hands a new store a ready project, serving straight away", async () => {
@@ -36,6 +40,13 @@ describe("a store's own project", () => {
   it("never moves a store that already published: that is the planned move's job", async () => {
     await expect(claimProjectForNewStore(STORE, "ready")).resolves.toBeNull();
     expect(assignStoreProject).not.toHaveBeenCalled();
+  });
+
+  it("hands any store a project, whatever its catalog's state, once there is no shared project", async () => {
+    const savedShared = process.env.ACS_PROJECT_ID;
+    delete process.env.ACS_PROJECT_ID;
+    await expect(claimProjectForNewStore(STORE, "indexing")).resolves.toBe("ps-new");
+    if (savedShared !== undefined) process.env.ACS_PROJECT_ID = savedShared;
   });
 
   it("keeps the project a store already has", async () => {

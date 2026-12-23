@@ -9,7 +9,7 @@ import {
 import { claimProjectForNewStore } from "./store-projects";
 import { db } from "@/lib/supabase/server";
 import { sendAcsAlert } from "./alerts";
-import { storeProjectsEnabled } from "./config";
+import { sharedAcsProjectId, storeProjectsEnabled } from "./config";
 import { readBusiestSearchMinute, readSearchLimit, requestSearchLimit } from "./limits";
 import { AcsLimitError, advanceStoreProject, startStoreProject, wipeStoreProject } from "./provision";
 
@@ -164,7 +164,7 @@ export async function runAcsStock(): Promise<StockReport | null> {
   }
 
   // 4. New stores that connected while the stock was empty take the projects now ready.
-  for (const connectionId of await listNewStoresWithoutProject()) {
+  for (const connectionId of await listNewStoresWithoutProject(!sharedAcsProjectId())) {
     if (!(await claimProjectForNewStore(connectionId, "idle"))) break;
     report.assigned += 1;
   }

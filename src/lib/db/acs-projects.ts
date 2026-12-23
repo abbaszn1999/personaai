@@ -231,10 +231,12 @@ export async function updateProjectUsage(projectId: string, usage: Record<string
 }
 
 /** Connected stores that have never published and have no project yet: new stores that connected while
- *  the stock was empty. Stores that already published are moved by hand, never handed a project here. */
-export async function listNewStoresWithoutProject(): Promise<string[]> {
+ *  the stock was empty. Stores that already published are moved by hand, never handed a project here,
+ *  unless `anyStage`: once the shared project is retired every store without a project needs one. */
+export async function listNewStoresWithoutProject(anyStage = false): Promise<string[]> {
+  const connected = db.from("store_connections").select("id").eq("status", "connected");
   const [{ data: stores, error: storesError }, { data: taken, error: takenError }] = await Promise.all([
-    db.from("store_connections").select("id").eq("status", "connected").eq("catalog_sync_status", "idle"),
+    anyStage ? connected : connected.eq("catalog_sync_status", "idle"),
     db.from("acs_projects").select("connection_id").not("connection_id", "is", null),
   ]);
   if (storesError) throw new AcsProjectsError("listNewStoresWithoutProject", storesError);
