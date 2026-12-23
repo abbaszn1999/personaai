@@ -140,9 +140,12 @@ export async function recordSetupStep(
 ): Promise<void> {
   const current = await getAcsProject(projectId);
   if (!current) throw new AcsProjectsError("recordSetupStep", `no project ${projectId}`);
+  // A finished step clears the run of failures before it.
+  const { failures: _failures, ...steps } = current.setup_steps;
+  void _failures;
   const { error } = await db
     .from("acs_projects")
-    .update({ ...columns, setup_steps: { ...current.setup_steps, [step]: new Date().toISOString() }, last_error: null })
+    .update({ ...columns, setup_steps: { ...steps, [step]: new Date().toISOString() }, last_error: null })
     .eq("project_id", projectId);
   if (error) throw new AcsProjectsError("recordSetupStep", error);
 }
@@ -172,6 +175,34 @@ export async function recordProjectError(projectId: string, reason: string): Pro
     .update({ last_error: reason.slice(0, 2000) })
     .eq("project_id", projectId);
   if (error) throw new AcsProjectsError("recordProjectError", error);
+}
+
+/** Records a failed attempt at a preparation step and returns how many times in a row a step has now
+ *  failed. Kept in `setup_steps.failures`, which every finished step resets. */
+export async function recordStepFailure(projectId: string, step: string, reason: string): Promise<number> {
+  const current = await getAcsProject(projectId);
+  if (!current) throw new AcsProjectsError("recordStepFailure", `no project ${projectId}`);
+  const failures = Number(current.setup_steps.failures ?? 0) + 1;
+  const { error } = await db
+    .from("acs_projects")
+    .update({
+      setup_steps: { ...current.setup_steps, failures: String(failures) },
+      last_error: `${step}: ${reason}`.slice(0, 2000),
+    })
+    .eq("project_id", projectId);
+  if (error) throw new AcsProjectsError("recordStepFailure", error);
+  return failures;
+}
+
+/** Drops a project row that never became a Google project (its id was taken, say). */
+export async function deleteUnusedProjectRow(projectId: string): Promise<void> {
+  const { error } = await db
+    .from("acs_projects")
+    .delete()
+    .eq("project_id", projectId)
+    .eq("status", "preparing")
+    .is("connection_id", null);
+  if (error) throw new AcsProjectsError("deleteUnusedProjectRow", error);
 }
 
 /** The limit watcher's latest reading, shown in the admin panel. */
