@@ -128,6 +128,9 @@ const PREDEFINED_RETRIEVABLE_KEYS = [
  */
 const NEVER_SEARCHABLE_KEYS = new Set(["colors"]);
 
+/** A set-up call not answered by now is given up rather than left to hang a preparation or a publish. */
+const SETUP_CALL_TIMEOUT_MS = 60_000;
+
 export interface AttributeRegistrationResult {
   key: string;
   status: "created" | "configuration-refreshed" | "retrievable-enabled";
@@ -177,6 +180,7 @@ export async function ensureAcsCatalogAttributes(config?: AcsConfig): Promise<At
       method: "POST",
       headers,
       body: JSON.stringify(attributeBody(key, attribute)),
+      signal: AbortSignal.timeout(SETUP_CALL_TIMEOUT_MS),
     });
 
     if (res.ok) {
@@ -195,6 +199,7 @@ export async function ensureAcsCatalogAttributes(config?: AcsConfig): Promise<At
             ...attributeBody(key, attribute),
             updateMask: "indexableOption,searchableOption,dynamicFacetableOption,retrievableOption",
           }),
+          signal: AbortSignal.timeout(SETUP_CALL_TIMEOUT_MS),
         },
       );
       if (!replaceRes.ok) {
@@ -236,6 +241,7 @@ export async function ensureAcsCatalogAttributes(config?: AcsConfig): Promise<At
         },
         updateMask: neverSearchable ? "retrievableOption,searchableOption" : "retrievableOption",
       }),
+      signal: AbortSignal.timeout(SETUP_CALL_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -327,6 +333,7 @@ async function registerDynamicAttribute(config: AcsConfig, key: string, type: "T
     const res = await fetch(url, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...chargeHeadersFor(config.projectId) },
+      signal: AbortSignal.timeout(SETUP_CALL_TIMEOUT_MS),
       body: JSON.stringify({
         catalogAttribute: {
           key,

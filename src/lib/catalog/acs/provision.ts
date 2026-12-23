@@ -105,6 +105,10 @@ export function resetProvisionerForTests(): void {
   provisionerAuth = null;
 }
 
+/** A Google call that has not answered by now is given up, and its step tried again on the next run: a
+ *  request stalled by a network blip must never hold a run forever (seen on 23 December 2026). */
+export const GOOGLE_CALL_TIMEOUT_MS = 60_000;
+
 async function call<T>(
   label: string,
   url: string,
@@ -114,6 +118,7 @@ async function call<T>(
     method: init.method,
     headers: { Authorization: `Bearer ${init.token}`, "Content-Type": "application/json", ...init.headers },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    signal: AbortSignal.timeout(GOOGLE_CALL_TIMEOUT_MS),
   });
   const text = await res.text();
   if (!res.ok) throw new GoogleCallError(res.status, text, label);
@@ -380,6 +385,7 @@ async function catalogReadiness(row: AcsProjectRow): Promise<"settled" | "not-ye
     const res = await fetch(`${RETAIL}/${placement}:search`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...headers },
+      signal: AbortSignal.timeout(GOOGLE_CALL_TIMEOUT_MS),
       body: JSON.stringify({
         placement,
         visitorId: "system:readiness",
