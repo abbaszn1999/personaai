@@ -15,7 +15,7 @@ import { JOB_TASKS, jobKey, jobLimits, type Job } from "./kinds";
 import { publishPerStore, type WorkflowsTarget } from "./mode";
 import { startTaskRun } from "./render-api";
 import { ACS_STOCK_JOB, ACS_STOCK_SECONDS, STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS } from "./schedule";
-import { provisioningConfigured } from "@/lib/catalog/acs/stock";
+import { storeProjectsEnabled } from "@/lib/catalog/acs/config";
 
 /** How long a run may take to report for work before the job is given to another machine. */
 export const START_LEASE_SECONDS = 300;
@@ -124,7 +124,9 @@ async function listScheduledJobs(): Promise<Job[]> {
     lastScheduledClaims(`${STORE_SYNC_JOB}:`),
     lastScheduledClaims(UPKEEP_JOB),
     mirrorRepairDue(),
-    provisioningConfigured() ? lastScheduledClaims(ACS_STOCK_JOB) : Promise.resolve(null),
+    // Started from here whenever store projects are on: the provisioner's login lives only on the jobs
+    // machine, which checks it there.
+    storeProjectsEnabled() ? lastScheduledClaims(ACS_STOCK_JOB) : Promise.resolve(null),
   ]);
   const jobs: Job[] = [];
   if (synced) {

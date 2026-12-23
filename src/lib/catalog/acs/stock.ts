@@ -109,6 +109,26 @@ async function advance(projectId: string): Promise<{ status: string; limit: AcsL
   }
 }
 
+/** Sends the search-limit requests recorded from the admin panel, which cannot ask Google itself. */
+async function sendRecordedLimitRequests(projects: AcsProjectRow[]): Promise<void> {
+  for (const project of projects) {
+    const pending = Number(project.usage.pendingLimitRequest);
+    if (!Number.isFinite(pending) || pending <= 0) continue;
+    const asked = await requestSearchLimit(project.project_id, pending);
+    const { pendingLimitRequest: _sent, ...usage } = project.usage;
+    void _sent;
+    await updateProjectUsage(
+      project.project_id,
+      asked ? { ...usage, lastIncreaseAskedAt: new Date().toISOString() } : { ...usage, pendingLimitRequest: pending, lastIncreaseError: "no contact address" },
+    );
+    if (!asked) {
+      await sendAcsAlert("search-limit", project.project_id, `A search-limit request could not be sent (${project.project_id})`, [
+        `The admin panel asked for ${pending} searches a minute, but Google could not be asked automatically: set ACS_QUOTA_CONTACT_EMAIL or ADMIN_EMAIL on the jobs service, or ask in Google Cloud (Quotas & System Limits for this project, SearchPerMinutePerProject).`,
+      ]);
+    }
+  }
+}
+
 /** Reads every live store's search limit and busiest minute, and asks for more when it is near. */
 async function watchLimits(projects: AcsProjectRow[]): Promise<number> {
   let watched = 0;
@@ -192,6 +212,7 @@ export async function runAcsStock(): Promise<StockReport | null> {
     ]);
   }
 
-  report.watched = await watchLimits(projects);
+  await sendRecordedLimitRequests(projects);
+  report.watched = await watchLimits(await listAcsProjects());
   return report;
 }

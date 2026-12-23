@@ -245,6 +245,19 @@ export async function listNewStoresWithoutProject(anyStage = false): Promise<str
   return (stores ?? []).map((row) => String(row.id)).filter((id) => !withProject.has(id));
 }
 
+/** Records a higher search limit to ask Google for. The stock keeper sends it (`usage.pendingLimitRequest`):
+ *  only the jobs machine holds the login that may ask. */
+export async function requestSearchLimitLater(projectId: string, perMinute: number): Promise<boolean> {
+  const current = await getAcsProject(projectId);
+  if (!current) return false;
+  const { error } = await db
+    .from("acs_projects")
+    .update({ usage: { ...current.usage, pendingLimitRequest: perMinute }, search_quota_requested: perMinute })
+    .eq("project_id", projectId);
+  if (error) throw new AcsProjectsError("requestSearchLimitLater", error);
+  return true;
+}
+
 /** Projects by stage, for the stock keeper. */
 export async function countAcsProjectsByStatus(): Promise<Record<AcsProjectStatus, number>> {
   const counts: Record<AcsProjectStatus, number> = {

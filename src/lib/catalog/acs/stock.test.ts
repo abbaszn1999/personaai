@@ -178,6 +178,17 @@ describe("the stock keeper", () => {
     expect(report?.limit).toBeNull();
   });
 
+  it("sends a search-limit request recorded from the admin panel, then clears it", async () => {
+    rows = [project("ps-asked", "serving", { usage: { pendingLimitRequest: 3_000 }, usage_checked_at: new Date().toISOString() })];
+
+    await runAcsStock();
+
+    expect(requestSearchLimit).toHaveBeenCalledWith("ps-asked", 3_000);
+    const recorded = updateProjectUsage.mock.calls.find(([id]) => id === "ps-asked")?.[1] ?? {};
+    expect(recorded).not.toHaveProperty("pendingLimitRequest");
+    expect(recorded).toHaveProperty("lastIncreaseAskedAt");
+  });
+
   it("records a live store's search limit and busiest minute, and asks for more when it is near", async () => {
     rows = [project("ps-ready", "ready"), project("ps-busy", "serving"), project("ps-quiet", "serving", { usage_checked_at: new Date().toISOString() })];
     readBusiestSearchMinute.mockResolvedValueOnce(800);

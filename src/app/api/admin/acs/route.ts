@@ -4,6 +4,7 @@ import {
   assignStoreProject,
   getAcsProject,
   getStoreProject,
+  requestSearchLimitLater,
   retryFailedProject,
   setStoreProjectFilling,
   setStoreProjectServing,
@@ -14,7 +15,6 @@ import { ensureAcsCatalogAttributes } from "@/lib/catalog/acs/attributes-config"
 import { getAcsAccessToken } from "@/lib/catalog/acs/auth";
 import { acsConfigFor, chargeHeadersFor, defaultPlacementPath, sharedAcsProjectId, storeProjectsEnabled } from "@/lib/catalog/acs/config";
 import { merchantFilterClause } from "@/lib/catalog/acs/isolation";
-import { requestSearchLimit } from "@/lib/catalog/acs/limits";
 import { forgetAcsRoutes } from "@/lib/catalog/acs/routing";
 import { ACS_STOCK_JOB, ACS_STOCK_SECONDS } from "@/lib/jobs/schedule";
 
@@ -136,10 +136,11 @@ export async function POST(req: Request) {
         if (!body.projectId || !Number.isFinite(perMinute) || perMinute < 300 || perMinute > 100_000) {
           return bad("projectId and a limit between 300 and 100,000 a minute are required");
         }
-        const asked = await requestSearchLimit(body.projectId, perMinute);
-        if (!asked) return bad("Google could not be asked: set ACS_QUOTA_CONTACT_EMAIL or ADMIN_EMAIL, or ask in Google Cloud", 502);
+        // Sent by the stock keeper within a minute: only the jobs machine holds the login that may ask.
+        if (!(await requestSearchLimitLater(body.projectId, perMinute))) return bad("No such project", 404);
+        await retryScheduledJobIn(ACS_STOCK_JOB, ACS_STOCK_SECONDS, 0);
         await audit({ perMinute });
-        return Response.json({ ok: true, message: `Google was asked for ${perMinute} searches a minute. Its answer shows here within the hour.` });
+        return Response.json({ ok: true, message: `Google will be asked for ${perMinute} searches a minute within a minute. Its answer shows here within the hour.` });
       }
 
       case "refresh-fields": {

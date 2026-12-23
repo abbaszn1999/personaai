@@ -15,12 +15,13 @@ const db = vi.hoisted(() => ({
   getStoreConnectionById: vi.fn(),
   updateCatalogSyncState: vi.fn(),
   retryScheduledJobIn: vi.fn(),
-  requestSearchLimit: vi.fn(),
+  requestSearchLimitLater: vi.fn(),
 }));
 vi.mock("@/lib/db/acs-projects", () => ({
   assignStoreProject: db.assignStoreProject,
   getAcsProject: db.getAcsProject,
   getStoreProject: db.getStoreProject,
+  requestSearchLimitLater: db.requestSearchLimitLater,
   retryFailedProject: db.retryFailedProject,
   setStoreProjectFilling: db.setStoreProjectFilling,
   setStoreProjectServing: db.setStoreProjectServing,
@@ -30,7 +31,6 @@ vi.mock("@/lib/db/store-connections", () => ({
   updateCatalogSyncState: db.updateCatalogSyncState,
 }));
 vi.mock("@/lib/db/scheduled-jobs", () => ({ retryScheduledJobIn: db.retryScheduledJobIn }));
-vi.mock("@/lib/catalog/acs/limits", () => ({ requestSearchLimit: db.requestSearchLimit }));
 vi.mock("@/lib/catalog/acs/attributes-config", () => ({ ensureAcsCatalogAttributes: vi.fn(async () => [1, 2]) }));
 vi.mock("@/lib/catalog/acs/auth", () => ({ getAcsAccessToken: async () => "t" }));
 
@@ -117,10 +117,11 @@ describe("admin actions on store projects", () => {
     expect(db.retryScheduledJobIn).toHaveBeenCalledWith("acs-stock", 600, 0);
   });
 
-  it("checks the search limit asked for", async () => {
+  it("checks the search limit asked for, and leaves the asking to the stock keeper", async () => {
     expect((await post({ action: "request-limit", projectId: "ps-x", perMinute: 10 })).status).toBe(400);
-    db.requestSearchLimit.mockResolvedValue(true);
+    db.requestSearchLimitLater.mockResolvedValue(true);
     expect((await post({ action: "request-limit", projectId: "ps-x", perMinute: 2000 })).status).toBe(200);
-    expect(db.requestSearchLimit).toHaveBeenCalledWith("ps-x", 2000);
+    expect(db.requestSearchLimitLater).toHaveBeenCalledWith("ps-x", 2000);
+    expect(db.retryScheduledJobIn).toHaveBeenCalledWith("acs-stock", 600, 0);
   });
 });
