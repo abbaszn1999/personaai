@@ -273,6 +273,17 @@ in-stock search still found such a product, because its sizes were still in stoc
 same code (Shopify and WooCommerce delete webhooks). The fix: list the product's sizes from Google by parent
 (`primary_product_id`), which found all 10 sizes where the search found none.
 
+Fixed on 23 December (`42dc3d3` here; `99c3469` on the branch `fix-deleted-product-sizes`, for the live site
+on its own). Tested against Google with the delete webhook's own code: on the shared project, the product
+and all 10 sizes went out of stock and the chat's in-stock search stopped finding it within 40 seconds; on a
+store's own project, the same there and nothing in the shared one.
+
+Already affected on the live site (read on 23 December): only Moustache, 13 products whose own record is out
+of stock with sizes in stock. Four are a kids' suit and three pairs of socks, kinds Moustache keeps out of
+Persona, so they left its selection and kept their sizes in stock; one shirt is unclear; the other eight are
+Tom Tailor items where Shopify still sells one size, which is right. A publish from Moustache's Setup takes
+them out: after a publish, everything it did not write goes out of stock, sizes included.
+
 Fixed along the way, each with a test:
 - **`408afb7`:** the readiness product is stored again when it comes back without details. It was stored before
   the fields took effect.
@@ -374,6 +385,6 @@ briefly stored twice, which Google does not charge for.
    organization autommerce.com, currency USD, the existing payment profile and card. Then send its id.
 2. Send **Google's increase form** for it, asking for 50 projects, once it exists. The developer writes the
    text. Its 5 places cover the 4 live stores and 1 more, so the move does not wait for Google's answer.
-3. Confirm: stock of 1 project for now; 1,000 searches a minute requested for each new store; wipe and reuse
-   when a store leaves.
+3. ~~Confirm the defaults~~ Confirmed on 24 December: stock of 1 project for now; 1,000 searches a minute
+   requested for each new store; wipe and reuse when a store leaves.
 4. Later, per phase: a yes for the release, and for each store's move.

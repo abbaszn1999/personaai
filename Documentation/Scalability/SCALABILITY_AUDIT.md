@@ -12,7 +12,7 @@ First audit 12 December 2026, re-tested with 10 large stores on 14 December and 
 
 New documents about this work go in this folder too.
 
-## Where things stand on 22 December 2026
+## Where things stand on 24 December 2026
 
 **Released to production**
 
@@ -26,6 +26,7 @@ New documents about this work go in this folder too.
 - 21 December: six of the [issues found along the way](#other-issues-found-during-the-sprint) are fixed: 1 (made-up shopper tokens), 2 (the sync during a publish), 3 (a missing publish id), 4 (deleted products staying in Google), 6 (the test that failed on its own) and 7 (every store syncing at once).
 - 21 December: the widget's store lookup is kept for 15 seconds on each server, and a nightly job (`run_nightly_upkeep`, 03:17 UTC) keeps a week of scheduled-job history, 200 days of widget visits and 30 days of the queue's archive.
 - 22 December: try-on takes 96 renders at once per server instead of 6, and a render waits up to 60 s for a place instead of 30 (`render-gate.ts`). Garment photos are sent as the store serves them up to 4,096 px (Google bills them the same as small ones), Shopify garments are fetched ready-sized, no store is asked for AVIF, and downloads are limited to 24 at a time per store: a render now costs the server 0.05 s of processor instead of up to 4.75 s. See [Try-on capacity](#try-on-capacity-22-december).
+- 24 December: a product deleted in the store, or one leaving the selected categories, now has its sizes taken out of stock in Google too, not only its own record. The sizes were looked up with a search, which answers with products, never sizes, so the chat's in-stock search kept finding such a product. A publish from Moustache's Setup clears the few products it affected before (see [OPEN_ITEMS.md](OPEN_ITEMS.md)).
 
 Also fixed along the way, outside the table, and live in production since 18 December at the latest:
 
@@ -41,6 +42,7 @@ Also fixed along the way, outside the table, and live in production since 18 Dec
 
 - 21 December: the faster sync review. Every store switched to it the same day.
 - 21 December: the 22 shopper accounts and 23 avatar photos that persona-dev copied from production on 12 December stay, for testing the official stores.
+- 23 December: every store gets its own Google search project, with nothing shared between stores; shared "pool" projects were rejected. On 24 December the owner confirmed the defaults: 1 ready project kept in stock, 1,000 searches a minute asked of Google for each new store, and a leaving store's project emptied and reused. See [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md).
 
 ## Summary of the first audit, 14 December
 

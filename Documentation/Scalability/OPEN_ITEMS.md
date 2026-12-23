@@ -1,6 +1,6 @@
 # What is still open
 
-Everything left from the scalability work, as of 23 December 2026. Done work is in
+Everything left from the scalability work, as of 24 December 2026. Done work is in
 [SCALABILITY_AUDIT.md](SCALABILITY_AUDIT.md), under "Where things stand". When an item here is done, move it
 there and delete it here.
 
@@ -14,12 +14,13 @@ dev moves too.
 Built and tested on dev on 23 December, on the branch `acs-per-store-projects` (not yet on main). Next: the
 owner's "Persona stores" payment account, then the release with the owner's yes.
 
-## In progress: sizes of deleted products stay in stock in Google
+## Left from the deleted-product fix: one publish of Moustache
 
-Found in the 23 December dev test, and on the live site today. When a product is deleted in the store, or
-leaves the selected categories, only the product's own record is marked out of stock in Google, not its
-sizes, so the chat's in-stock search can still find it. Details and the fix are in
-[ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md), under Phase 3.
+The fix is live since 24 December: a product deleted in the store, or leaving the selected categories, now
+has its sizes taken out of stock in Google too. Products it affected before then stay as they were. At
+Moustache, a kids' suit and three pairs of socks (and perhaps one shirt) still have sizes in stock. Publishing
+Moustache again from its Setup takes them out (the owner, signed in as Moustache from the admin). Details are
+in [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md), under Phase 3.
 
 ## Requests and settings (no code)
 
