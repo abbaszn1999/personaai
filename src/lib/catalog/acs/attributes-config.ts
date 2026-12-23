@@ -120,6 +120,14 @@ const PREDEFINED_RETRIEVABLE_KEYS = [
   "ageGroups",
 ];
 
+/**
+ * Predefined attributes Google does not allow to be searchable. Turning on retrievability for one of
+ * these has to say so: a request that leaves searchability unset is refused as if it asked for it
+ * ("Cannot enable searchable setting for attribute colors"). The shared catalog never showed this; a
+ * brand-new catalog does (found 23 December 2026, on a test store project).
+ */
+const NEVER_SEARCHABLE_KEYS = new Set(["colors"]);
+
 export interface AttributeRegistrationResult {
   key: string;
   status: "created" | "configuration-refreshed" | "retrievable-enabled";
@@ -145,13 +153,20 @@ function attributeBody(key: string, attribute: RequiredAttribute) {
   };
 }
 
-export async function ensureAcsCatalogAttributes(): Promise<AttributeRegistrationResult[]> {
-  if (!isAcsConfigured()) {
+/**
+ * Sets up one project's catalog: the shared project's unless another is given. A store's new project is
+ * set up this way while it is prepared, before any of the store's products go in: Google applies these
+ * settings to a product when it stores it, so products stored first would come back without them.
+ */
+export async function ensureAcsCatalogAttributes(config?: AcsConfig): Promise<AttributeRegistrationResult[]> {
+  if (!config && !isAcsConfigured()) {
     throw new Error("[acs/attributes-config] ACS is not configured — set ACS_PROJECT_ID and credentials first");
   }
+  const target = config ?? getAcsConfig();
 
   const token = await getAcsAccessToken();
-  const url = `https://retail.googleapis.com/v2/${catalogPath(getAcsConfig())}/attributesConfig:addCatalogAttribute`;
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...chargeHeadersFor(target.projectId) };
+  const url = `https://retail.googleapis.com/v2/${catalogPath(target)}/attributesConfig:addCatalogAttribute`;
   const results: AttributeRegistrationResult[] = [];
 
   // Sequential, not parallel: each call read-modify-writes the one shared `attributesConfig`
@@ -160,7 +175,7 @@ export async function ensureAcsCatalogAttributes(): Promise<AttributeRegistratio
     const key = catalogAttributeKey(attribute.name);
     const res = await fetch(url, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(attributeBody(key, attribute)),
     });
 
@@ -172,10 +187,10 @@ export async function ensureAcsCatalogAttributes(): Promise<AttributeRegistratio
     const body = await res.text();
     if (res.status === 409 || body.includes("already exists")) {
       const replaceRes = await fetch(
-        `https://retail.googleapis.com/v2/${catalogPath(getAcsConfig())}/attributesConfig:replaceCatalogAttribute`,
+        `https://retail.googleapis.com/v2/${catalogPath(target)}/attributesConfig:replaceCatalogAttribute`,
         {
           method: "POST",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({
             ...attributeBody(key, attribute),
             updateMask: "indexableOption,searchableOption,dynamicFacetableOption,retrievableOption",
@@ -206,15 +221,20 @@ export async function ensureAcsCatalogAttributes(): Promise<AttributeRegistratio
   // attributesConfig key, see the comment above `PREDEFINED_RETRIEVABLE_KEYS`) previously threw
   // and aborted the loop, leaving every key after it in the array silently never enabled even
   // though the run reported success up to that point.
-  const replaceUrl = `https://retail.googleapis.com/v2/${catalogPath(getAcsConfig())}/attributesConfig:replaceCatalogAttribute`;
+  const replaceUrl = `https://retail.googleapis.com/v2/${catalogPath(target)}/attributesConfig:replaceCatalogAttribute`;
   const failures: string[] = [];
   for (const key of PREDEFINED_RETRIEVABLE_KEYS) {
+    const neverSearchable = NEVER_SEARCHABLE_KEYS.has(key);
     const res = await fetch(replaceUrl, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
-        catalogAttribute: { key, retrievableOption: "RETRIEVABLE_ENABLED" },
-        updateMask: "retrievableOption",
+        catalogAttribute: {
+          key,
+          retrievableOption: "RETRIEVABLE_ENABLED",
+          ...(neverSearchable ? { searchableOption: "SEARCHABLE_DISABLED" } : {}),
+        },
+        updateMask: neverSearchable ? "retrievableOption,searchableOption" : "retrievableOption",
       }),
     });
 

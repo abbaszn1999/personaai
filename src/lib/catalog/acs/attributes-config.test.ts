@@ -125,11 +125,34 @@ describe("acs/attributes-config", () => {
     await ensureAcsCatalogAttributes();
 
     expect(bodies).toEqual(
-      PREDEFINED_RETRIEVABLE_KEYS.map((key) => ({
-        catalogAttribute: { key, retrievableOption: "RETRIEVABLE_ENABLED" },
-        updateMask: "retrievableOption",
-      }))
+      PREDEFINED_RETRIEVABLE_KEYS.map((key) =>
+        // A brand-new catalog refuses "colors" unless the request also says it is not searchable.
+        key === "colors"
+          ? {
+              catalogAttribute: { key, retrievableOption: "RETRIEVABLE_ENABLED", searchableOption: "SEARCHABLE_DISABLED" },
+              updateMask: "retrievableOption,searchableOption",
+            }
+          : { catalogAttribute: { key, retrievableOption: "RETRIEVABLE_ENABLED" }, updateMask: "retrievableOption" },
+      )
     );
+  });
+
+  it("sets up another project's catalog when given one, charged to that project", async () => {
+    process.env.ACS_CLIENT_EMAIL = "persona-runtime@control-project.iam.gserviceaccount.com";
+    const calls: Array<{ url: string; charged: string | null }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, charged: new Headers(init.headers).get("x-goog-user-project") });
+        return { ok: true, status: 200, text: async () => "" };
+      }),
+    );
+
+    await ensureAcsCatalogAttributes({ projectId: "ps-own", location: "global", catalogId: "default_catalog", branchId: "0" });
+
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((call) => call.url.includes("/projects/ps-own/") && call.charged === "ps-own")).toBe(true);
+    delete process.env.ACS_CLIENT_EMAIL;
   });
 
   it("refreshes an already-registered attribute so disabled indexing is repaired", async () => {
@@ -142,7 +165,7 @@ describe("acs/attributes-config", () => {
         }
         if (
           url.includes(":replaceCatalogAttribute") &&
-          (body as { updateMask?: string }).updateMask !== "retrievableOption"
+          (body as { updateMask?: string }).updateMask === "indexableOption,searchableOption,dynamicFacetableOption,retrievableOption"
         ) {
           replacementBodies.push(body);
         }
