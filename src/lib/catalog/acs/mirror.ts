@@ -205,6 +205,19 @@ async function markIncomplete(db: Db, connectionIds: Iterable<string>): Promise<
   report("markIncomplete", error);
 }
 
+/** The store's copy is walked again from the project the store reads now: after a switch to its own
+ *  project (or back), the copy still describes the project it used to read, which may hold products the
+ *  other never got (a store's catalog is published afresh into its own project). */
+export async function requestMirrorRecheck(connectionId: string): Promise<void> {
+  const db = await database();
+  if (!db) return;
+  try {
+    await markIncomplete(db, [connectionId]);
+  } catch (error) {
+    console.warn("[acs/mirror requestMirrorRecheck]", error instanceof Error ? error.message : error);
+  }
+}
+
 /** Makes sure the worker knows a store that has rows but was never reconciled. A store it already
  *  knows is left as it is. */
 export async function requestMirrorRepair(connectionId: string): Promise<void> {

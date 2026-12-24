@@ -15,7 +15,9 @@ import { ensureAcsCatalogAttributes } from "@/lib/catalog/acs/attributes-config"
 import { getAcsAccessToken } from "@/lib/catalog/acs/auth";
 import { acsConfigFor, chargeHeadersFor, defaultPlacementPath, sharedAcsProjectId, storeProjectsEnabled } from "@/lib/catalog/acs/config";
 import { merchantFilterClause } from "@/lib/catalog/acs/isolation";
+import { requestMirrorRecheck } from "@/lib/catalog/acs/mirror";
 import { forgetAcsRoutes } from "@/lib/catalog/acs/routing";
+import { markPathConfigStale } from "@/lib/catalog/path-config/rebuild";
 import { ACS_STOCK_JOB, ACS_STOCK_SECONDS } from "@/lib/jobs/schedule";
 
 /**
@@ -46,6 +48,13 @@ function bad(message: string, status = 400): Response {
 }
 
 /** Products a store's search finds in one project: an empty-query browse through the store's own filter. */
+/** After a switch either way, the store's catalog copy and its chat summary still describe the project it
+ *  read before, which may hold products the other never got: both are rebuilt from the one it reads now. */
+async function afterSwitch(connectionId: string): Promise<void> {
+  await requestMirrorRecheck(connectionId);
+  await markPathConfigStale(connectionId);
+}
+
 async function searchableProducts(projectId: string, connectionId: string): Promise<number | null> {
   const config = acsConfigFor(projectId);
   const placement = defaultPlacementPath(config);
@@ -118,6 +127,7 @@ export async function POST(req: Request) {
         if (!body.connectionId) return bad("connectionId is required");
         if (!(await setStoreProjectServing(body.connectionId))) return bad("This store has no project being filled", 409);
         forgetAcsRoutes(body.connectionId);
+        await afterSwitch(body.connectionId);
         await audit({});
         return Response.json({ ok: true, message: "Switched: the store searches its own project (every server within a minute)." });
       }
@@ -127,6 +137,7 @@ export async function POST(req: Request) {
         if (!sharedAcsProjectId()) return bad("There is no shared project to switch back to", 409);
         if (!(await setStoreProjectFilling(body.connectionId))) return bad("This store is not on its own project", 409);
         forgetAcsRoutes(body.connectionId);
+        await afterSwitch(body.connectionId);
         await audit({});
         return Response.json({ ok: true, message: "Switched back: the store searches the shared project again, and keeps writing to both." });
       }

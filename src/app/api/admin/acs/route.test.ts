@@ -33,6 +33,9 @@ vi.mock("@/lib/db/store-connections", () => ({
 vi.mock("@/lib/db/scheduled-jobs", () => ({ retryScheduledJobIn: db.retryScheduledJobIn }));
 vi.mock("@/lib/catalog/acs/attributes-config", () => ({ ensureAcsCatalogAttributes: vi.fn(async () => [1, 2]) }));
 vi.mock("@/lib/catalog/acs/auth", () => ({ getAcsAccessToken: async () => "t" }));
+const after = vi.hoisted(() => ({ requestMirrorRecheck: vi.fn(async () => undefined), markPathConfigStale: vi.fn(async () => undefined) }));
+vi.mock("@/lib/catalog/acs/mirror", () => ({ requestMirrorRecheck: after.requestMirrorRecheck }));
+vi.mock("@/lib/catalog/path-config/rebuild", () => ({ markPathConfigStale: after.markPathConfigStale }));
 
 import { POST } from "./route";
 
@@ -48,6 +51,7 @@ beforeEach(() => {
   process.env.ACS_STORES_FOLDER_ID = "123";
   process.env.ACS_PROJECT_ID = "shared-project";
   for (const fn of Object.values(db)) fn.mockReset();
+  for (const fn of Object.values(after)) fn.mockClear();
   writeAuditLog.mockClear();
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
@@ -103,6 +107,16 @@ describe("admin actions on store projects", () => {
     expect((await post({ action: "switch-back", connectionId: STORE })).status).toBe(200);
     expect(db.setStoreProjectServing).toHaveBeenCalledWith(STORE);
     expect(db.setStoreProjectFilling).toHaveBeenCalledWith(STORE);
+    // Each way, the store's catalog copy and chat summary are rebuilt from the project it reads now.
+    expect(after.requestMirrorRecheck.mock.calls).toEqual([[STORE], [STORE]]);
+    expect(after.markPathConfigStale.mock.calls).toEqual([[STORE], [STORE]]);
+  });
+
+  it("rebuilds nothing when there was nothing to switch", async () => {
+    db.setStoreProjectServing.mockResolvedValue(false);
+    expect((await post({ action: "switch", connectionId: STORE })).status).toBe(409);
+    expect(after.requestMirrorRecheck).not.toHaveBeenCalled();
+    expect(after.markPathConfigStale).not.toHaveBeenCalled();
   });
 
   it("will not switch back once the shared project is retired", async () => {
