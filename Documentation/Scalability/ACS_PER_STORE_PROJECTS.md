@@ -80,8 +80,10 @@ moved; an account must never be closed while store projects are on it.
 
 The client connects their store and gets a ready project from stock at once. The first publish goes into it
 in parallel with every other store. The stock keeper sees one fewer ready project and prepares the next.
-If the stock is empty, the store's first publish waits until a project is ready (about an hour) and Step 5
-says so.
+If the stock is empty, the store waits for one: its first publish is not started (its product updates are
+skipped too, as the first publish carries everything) until the stock keeper hands it the next ready project,
+about 40 minutes after one is started, and then starts by itself. Nothing of it goes anywhere else
+meanwhile: the live site has no shared project (since 25 December, `awaitingOwnProject` in `routing.ts`).
 
 ### Every day
 
@@ -141,7 +143,7 @@ new functions that read it one store at a time (`catalog_queue_read_for_connecti
 | (no control-project setting) | — | — | The provisioner's set-up calls are charged to its own project, the control project, without naming it |
 | `ACS_QUOTA_CONTACT_EMAIL` | **New**, optional | Jobs | The address Google may write to about a search-limit request. Falls back to `ADMIN_EMAIL`; with neither, no request is sent and the alert says to ask by hand |
 | `ADMIN_EMAIL`, `APP_RESEND_API_KEY` | Existing, now also used | Jobs | Where the store-project alerts go, and how they are sent |
-| `ACS_PROJECT_ID` | **Removed at the end** | Web + jobs | Kept during the move, as the old shared project for stores not yet moved |
+| `ACS_PROJECT_ID` | **Removed from the live site, 25 December** | Web + jobs | The old shared project, kept during the move for stores not yet moved. The live site has none now; dev keeps it as its only project |
 | `ACS_LOCATION`, `ACS_CATALOG_ID`, `ACS_BRANCH_ID` | **Removed** | Web + jobs | Always `global`, `default_catalog`, `0`; written into the code |
 | `ACS_SHARED_IMPORTS_PER_MINUTE` | **Removed** | Jobs | Replaced by the per-project allowance |
 | `ACS_IMPORTS_PER_MINUTE` | Kept | Jobs | Only the fallback when Redis and the database cannot be reached, now per project |
@@ -325,12 +327,13 @@ Every step is done only with the owner's yes.
 | 3. Test on dev | Dev keeps the old shared project. One dev store is pointed at the test store project to try everything: publish, chat search, Step 5, hourly sync, webhook, start from scratch, disconnect and wipe, and the stock keeper preparing a project | Developer | 2 days |
 | 4. Release | **Done 24 December.** The two database changes on production, the code live on web and jobs (main `7466b33`), the new settings in Render. On this Render set-up the web app and the jobs each hold their own settings (no shared group), so the three shared ones went on both. **No change for shoppers**: every store still uses the old shared project | Owner's yes | 1 hour |
 | 5. Prepare | **Started 24 December, 11:57 UTC:** `ps-n5h6cbjwp1` on "My Billing Account 2". By the end of the day three were prepared: `ps-n5h6cbjwp1` (now Moustache's), `ps-8xivxg3lhh` (Fashionista's) and `ps-57ubh8dalb`, ready for the next new store. Each asked Google for 1,000 searches a minute the same day. The stock keeper prepares the store projects, one in stock at a time | Automatic | About 1 hour each |
-| 6. Move, one store at a time | **Owner's decision, 24 December: only the two real clients move for now, Moustache then Fashionista.** My Store (the owner's own Shopify store) and the WooCommerce store stay on the shared project until the owner decides. **Moustache moved 24 December:** `ps-n5h6cbjwp1` filled with its 1,564 current products (1,561 in stock), the same as the products the move rewrote in its copy; the shared project still holds 684 of its older products (466 in stock) that left its selection, which its shoppers no longer see. Switched at 12:44 UTC, its catalog copy and chat summary marked to be rebuilt from its own project (by hand; since `a214e34`, live 24 December, a switch from the admin panel does this itself, either way). **Fashionista moved the same day:** `ps-8xivxg3lhh` filled with all 53,914 products in about an hour (0 failed); every product in its copy was rewritten by the move, so no old leftovers and no copy re-check. Both projects found 29,600 products in stock; for "sneakers" every product either one found is held by the other, and the small differences between their results come from matching (a new catalog has none of the old one's learning). Switched at 16:58 UTC. Smallest store first, Fashionista last. For each: fill its project while the old one keeps serving, check that product counts match and test searches, switch, watch for a day, then the next store | Developer, owner's yes per store | About a day per store |
+| 6. Move, one store at a time | **Owner's decision, 24 December: only the two real clients move for now, Moustache then Fashionista.** My Store (the owner's own Shopify store) and the WooCommerce store stay on the shared project until the owner decides. **25 December: both deleted from the live site instead** (owner: not clients), so the live site holds only Moustache and Fashionista. **Moustache moved 24 December:** `ps-n5h6cbjwp1` filled with its 1,564 current products (1,561 in stock), the same as the products the move rewrote in its copy; the shared project still holds 684 of its older products (466 in stock) that left its selection, which its shoppers no longer see. Switched at 12:44 UTC, its catalog copy and chat summary marked to be rebuilt from its own project (by hand; since `a214e34`, live 24 December, a switch from the admin panel does this itself, either way). **Fashionista moved the same day:** `ps-8xivxg3lhh` filled with all 53,914 products in about an hour (0 failed); every product in its copy was rewritten by the move, so no old leftovers and no copy re-check. Both projects found 29,600 products in stock; for "sneakers" every product either one found is held by the other, and the small differences between their results come from matching (a new catalog has none of the old one's learning). Switched at 16:58 UTC. Smallest store first, Fashionista last. For each: fill its project while the old one keeps serving, check that product counts match and test searches, switch, watch for a day, then the next store | Developer, owner's yes per store | About a day per store |
 | 7. Move dev | **On hold (owner, 24 December): to be discussed.** Dev gets its own folder, its own robot login and a payment account of its own (decided then, since "My Billing Account 2" now pays for client stores); each dev store gets a project like a live one | Developer, owner's yes | 1 day |
-| 8. Clean up | Waits for the decision on the stores still on the shared project (My Store, the WooCommerce store, dev). After a week with every store stable: delete everything from the old shared project, remove the fallback and the old settings, update the documents | Developer | Half a day |
+| 8. Clean up | **Live site done 25 December** (owner: the old project is dev's only, and the live site must not rely on it at all): no shared-project setting on the web app or the jobs, the live login's access to the old project removed, and a new store waits for its own project instead of falling back. Checked: the old project has had no request at all since 17:22 UTC on 24 December, just after Fashionista's switch. **The old project's records stay for now:** the 4 dev stores were copied from the live site on 12 December with the same ids, so the records the live stores left there are dev's catalogs too, and deleting them would empty dev. They, and the old project itself, are part of the dev discussion | Developer | Half a day |
 
-**Way back for a moved store:** set its row back from `serving`, and it searches the old shared project
-again within a minute. Its products stay there until phase 8.
+**No way back to the shared project since 25 December:** the live site has none (owner's decision). Until
+then a moved store's row could be set back from `serving`, and it searched the old shared project again
+within a minute.
 
 **Shopper history** (Google's learning from searches and add-to-carts) is not moved. With 147 searches in the
 last 30 days there is little to lose, and each store's learning is its own from now on.
@@ -367,6 +370,14 @@ Unchanged until phase 7: dev keeps using the old shared project. The new flow is
 the test store project. In phase 7, dev gets its own folder, its own robot login and its own payment account,
 so dev can never touch a client's project. That also closes the open item about dev using the live Google
 keys.
+
+Since 25 December the old shared project is dev's only. The live site names no shared project and its login
+has no access to the old one; dev's login (a robot of the old project) has none to the live site's folder,
+organization or store projects (checked that day). Dev can therefore publish there without touching the live
+site. Dev's 4 stores share their ids with the live stores, as dev was copied from the live site on 12
+December, so the old project's Moustache and Fashionista records are dev's catalogs now. Dev's Gemini key
+also lives in the old project ("Persona Gemini Key"; the live site's is elsewhere), so dev needs another
+before the old project is ever deleted. The rest of phase 7 is to be discussed.
 
 ## Cost
 

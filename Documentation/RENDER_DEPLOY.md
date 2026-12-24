@@ -81,16 +81,18 @@ OPENAI_IMAGE_SIZE=1024x1536      # padded to 3:4 after rendering
 OPENAI_API_KEY=...              # same as local
 
 # Catalog search (Google Retail API)
-ACS_CLIENT_EMAIL=...            # same as local
-ACS_PRIVATE_KEY=...             # same as local
-ACS_PROJECT_ID=...              # same as local; the shared project every store used before having its own
+ACS_CLIENT_EMAIL=...            # the persona-runtime login, which reaches every store project through the folder below
+ACS_PRIVATE_KEY=...             # its key (not dev's: dev's login belongs to the old shared project)
 ACS_LOCATION=global
 ACS_CATALOG_ID=default_catalog
 ACS_BRANCH_ID=0
+# No ACS_PROJECT_ID on Render. Since 25 December 2026 the live site has no shared project: the old one,
+# persona-506014, is dev's only, and the live login has no access to it. If it is ever set again, the web
+# app's start-up log and the stock keeper's log say "still set".
 
-# One Google search project per store (Documentation/Scalability/ACS_PER_STORE_PROJECTS.md).
-# Empty = every store on the shared ACS_PROJECT_ID, as before. Once set, ACS_CLIENT_EMAIL/KEY are
-# the persona-runtime login, which reaches every store project through this folder.
+# One Google search project per store (Documentation/Scalability/ACS_PER_STORE_PROJECTS.md): the folder
+# that holds the store projects. Every store takes its own project from stock; a new store that finds the
+# stock empty waits for one, and nothing goes anywhere else meanwhile.
 ACS_STORES_FOLDER_ID=...
 PUBLISH_JOBS=4                  # optional — stores publishing at once once store projects are on
 

@@ -12,7 +12,7 @@ First audit 12 December 2026, re-tested with 10 large stores on 14 December and 
 
 New documents about this work go in this folder too.
 
-## Where things stand on 24 December 2026
+## Where things stand on 25 December 2026
 
 **Released to production**
 
@@ -29,6 +29,7 @@ New documents about this work go in this folder too.
 - 24 December: a product deleted in the store, or one leaving the selected categories, now has its sizes taken out of stock in Google too, not only its own record. The sizes were looked up with a search, which answers with products, never sizes, so the chat's in-stock search kept finding such a product. The few products it affected before, all at Moustache, no longer reach its shoppers since its move to its own project, which holds only its current products.
 - 24 December: one Google search project per store is released. New store projects are prepared on "My Billing Account 2". See [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md).
 - 24 December: the two real clients moved to their own Google projects: Moustache at 12:44 UTC and Fashionista at 16:58 UTC. Each was filled while the shared project kept serving, with product counts checked before the switch; no downtime, and nothing for the merchant to do. Each store project asked Google for 1,000 searches a minute, and one more project is ready for the next new store. A switch from the admin panel now also rebuilds the store's catalog copy and chat summary from the project it reads.
+- 25 December: the live site no longer relies on the old shared Google project at all, which is dev's only now. My Store and the WooCommerce store, which were not clients, are deleted from it; no setting names the old project, the live login has no access to it, and a new store that finds the stock empty waits for its own project instead of falling back.
 
 Also fixed along the way, outside the table, and live in production since 18 December at the latest:
 
@@ -46,6 +47,7 @@ Also fixed along the way, outside the table, and live in production since 18 Dec
 - 21 December: the 22 shopper accounts and 23 avatar photos that persona-dev copied from production on 12 December stay, for testing the official stores.
 - 23 December: every store gets its own Google search project, with nothing shared between stores; shared "pool" projects were rejected. On 24 December the owner confirmed the defaults: 1 ready project kept in stock, 1,000 searches a minute asked of Google for each new store, and a leaving store's project emptied and reused. See [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md).
 - 24 December: only the two real clients, Moustache and Fashionista, move to their own projects for now. My Store (the owner's own Shopify store), the WooCommerce store and dev stay on the shared project until the owner decides, and Google's increase form for "My Billing Account 2" waits until everything is done.
+- 25 December: My Store and the WooCommerce store are deleted from the live site, as they are not clients. The old shared project is kept for dev only and may be deleted later, so the live site must have no fallback to it. Dev is discussed next.
 
 ## Summary of the first audit, 14 December
 

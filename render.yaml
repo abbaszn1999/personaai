@@ -37,8 +37,6 @@ envVarGroups:
         sync: false
       - key: ACS_PRIVATE_KEY
         sync: false
-      - key: ACS_PROJECT_ID
-        sync: false
       - key: ACS_LOCATION
         sync: false
       - key: ACS_CATALOG_ID
@@ -46,7 +44,7 @@ envVarGroups:
       - key: ACS_BRANCH_ID
         sync: false
       # One Google search project per store (Documentation/Scalability/ACS_PER_STORE_PROJECTS.md): the folder
-      # that holds the store projects. Left empty, every store uses the shared ACS_PROJECT_ID as before.
+      # that holds the store projects. The live site has no shared ACS_PROJECT_ID: that old project is dev's only.
       - key: ACS_STORES_FOLDER_ID
         sync: false
       - key: GEMINI_API_KEY

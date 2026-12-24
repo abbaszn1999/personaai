@@ -1,6 +1,6 @@
 # What is still open
 
-Everything left from the scalability work, as of 24 December 2026. Done work is in
+Everything left from the scalability work, as of 25 December 2026. Done work is in
 [SCALABILITY_AUDIT.md](SCALABILITY_AUDIT.md), under "Where things stand". When an item here is done, move it
 there and delete it here.
 
@@ -13,11 +13,15 @@ dev moves too.
 
 Released on 24 December. The same day the two real clients, Moustache and Fashionista, moved to their own
 projects, and a third project is ready for the next new store. All three are paid by "My Billing Account 2"
-for now. Still open, each waiting for the owner:
-- **My Store (the owner's own Shopify store), the WooCommerce store and dev** stay on the shared project until
-  the owner decides what to do with them. The clean-up (phase 8) waits for that decision.
+for now. On 25 December My Store and the WooCommerce store were deleted from the live site (not clients), and
+the live site stopped relying on the old shared project at all: no setting names it, its login has no access
+to it, and a new store that finds the stock empty waits for its own project. Still open, each waiting for the
+owner:
+- **Dev and the old shared project**, which is now dev's only. Its records of the live stores are dev's
+  catalogs too (dev's stores have the same ids), so they stay until that discussion.
 - **Google's increase form for "My Billing Account 2"**, postponed by the owner until everything is done. 3 of
-  its 5 places are used, so it is needed before about the second new client.
+  its 5 places are used: the next 3 new clients get a project, and a 4th would wait for Google. Send it by the
+  second new client, as Google takes a few days.
 
 ## Requests and settings (no code)
 
@@ -30,7 +34,7 @@ scores 6 out of 10: it is shared by every store, so one busy store uses up the s
 | 2 | Move the Gemini account to Tier 3, and check the OpenAI account's image limits | Tier 2 allows 15,000 images a day for all stores together; 10 large stores need about 20,000. Fashionista and Moustache Stores use OpenAI (the "Fast" engine), whose limits were not measured | Owner |
 | 3 | Move the production database from Small to Medium (about $60 a month) before 5 large stores | Memory and disk speed for several large catalogs | Owner, a few minutes offline |
 | 4 | Let Render add more than 4 web servers | Caps the widget at peak traffic: try-on, for one, is 96 at once per server, so 384 at most | Owner, a setting; costs a server each |
-| 5 | Give persona-dev its own Google search projects and Stripe test keys | persona-dev uses the production Google and Stripe keys, so nothing can be published or paid from a developer's machine without touching production. The Google part comes with the per-store plan (phase 7), on hold until the owner decides about dev | Hours, after the owner's decision |
+| 5 | Give persona-dev Stripe test keys, and decide its Google projects | persona-dev uses the production Stripe keys, so nothing can be paid from a developer's machine without touching production. Google: since 25 December dev's login reaches only the old shared project, which the live site no longer uses, so a publish from dev cannot touch the live site; whether dev moves to projects of its own (phase 7) is to be discussed | Hours, after the owner's decision |
 
 ## Code
 
