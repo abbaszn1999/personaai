@@ -383,8 +383,8 @@ briefly stored twice, which Google does not charge for.
    are left before the release:
    - Google shows it as closed (`open: false`), so it cannot pay for a project yet. The owner checks why
      under **Billing**, **Persona stores**, **Overview** (a card check, or a "reopen" button).
-   - Google linked an empty "My First Project" (`woven-surface-518723-n5`) to it when it was created. That
-     takes one of its 5 places, so it is to be taken off the account.
+   - ~~Google linked an empty "My First Project" (`woven-surface-518723-n5`) to it when it was created~~
+     Taken off the account on 24 December: all 5 places are free.
 2. Send **Google's increase form** for it, asking for 50 projects, once it is open:
    https://support.google.com/code/contact/billing_quota_increase. Its 5 places cover the 4 live stores and 1
    more, so the move does not wait for Google's answer. The answers:
