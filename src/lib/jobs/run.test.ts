@@ -13,7 +13,9 @@ const updateSizingRun = vi.fn<(id: string, patch: Record<string, unknown>) => Pr
 const claimAndAdvanceSizingRun = vi.fn(async () => ({ outcome: "advanced" }));
 const getStoreConnectionById = vi.fn<(id: string) => Promise<Record<string, unknown> | null>>(async () => null);
 const startCatalogBackfill = vi.fn<(...args: unknown[]) => Promise<{ enqueued: number }>>(async () => ({ enqueued: 3 }));
-const claimScheduledJob = vi.fn(async () => true);
+const claimScheduledJob = vi.fn<(name?: string) => Promise<boolean>>(async () => true);
+const sweepOrphanedFiles = vi.fn(async () => ({ checked: 3, removed: 1, removedByBucket: { "sizing-snapshots": 1 } }));
+vi.mock("@/lib/storage/orphan-sweep", () => ({ sweepOrphanedFiles: () => sweepOrphanedFiles() }));
 const reconcileStore = vi.fn<() => Promise<Record<string, unknown> | null>>(async () => null);
 const retryScheduledJobIn = vi.fn<(name: string, every: number, inSeconds: number) => Promise<void>>(async () => undefined);
 const loadCatalogSyncState = vi.fn<() => Promise<{ failures: number } | null>>(async () => null);
@@ -44,7 +46,7 @@ vi.mock("@/lib/catalog/acs/routing", async (importOriginal) => ({
 }));
 const recordScheduledJobAt = vi.fn<(name: string, at: number) => Promise<void>>(async () => undefined);
 vi.mock("@/lib/db/scheduled-jobs", () => ({
-  claimScheduledJob: () => claimScheduledJob(),
+  claimScheduledJob: (name: string) => claimScheduledJob(name),
   recordScheduledJobAt: (name: string, at: number) => recordScheduledJobAt(name, at),
   retryScheduledJobIn: (...args: [string, number, number]) => retryScheduledJobIn(...args),
 }));
@@ -180,6 +182,25 @@ describe("setup job", () => {
     await runBackgroundJob({ kind: "setup", subject: "r" }, "t");
     expect(updateSizingRun).not.toHaveBeenCalled();
     expect(claimAndAdvanceSizingRun).not.toHaveBeenCalled();
+  });
+});
+
+describe("the upkeep job", () => {
+  // Back to claiming everything, as the other tests expect.
+  afterEach(() => {
+    claimScheduledJob.mockReset();
+  });
+
+  it("removes orphaned files once its daily claim falls due", async () => {
+    claimScheduledJob.mockImplementation(async (name) => name === "file-sweep");
+    await runBackgroundJob({ kind: "upkeep", subject: "" }, "t");
+    expect(sweepOrphanedFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the files alone for the rest of the day", async () => {
+    claimScheduledJob.mockImplementation(async (name) => name !== "file-sweep");
+    await runBackgroundJob({ kind: "upkeep", subject: "" }, "t");
+    expect(sweepOrphanedFiles).not.toHaveBeenCalled();
   });
 });
 

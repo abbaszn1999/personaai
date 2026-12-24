@@ -13,7 +13,18 @@ import { getStoreConnectionById } from "@/lib/db/store-connections";
 import { settleBackgroundWork } from "@/lib/runtime/background-work";
 import { claimAndAdvanceSizingRun } from "@/lib/sizing/jobs";
 import { jobKey, type Job } from "./kinds";
-import { ACS_STOCK_JOB, ACS_STOCK_SECONDS, STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS, storeSyncSlotAt } from "./schedule";
+import {
+  ACS_STOCK_JOB,
+  ACS_STOCK_SECONDS,
+  FILE_SWEEP_JOB,
+  FILE_SWEEP_SECONDS,
+  STORE_SYNC_JOB,
+  STORE_SYNC_SECONDS,
+  UPKEEP_JOB,
+  UPKEEP_SECONDS,
+  storeSyncSlotAt,
+} from "./schedule";
+import { sweepOrphanedFiles } from "@/lib/storage/orphan-sweep";
 import { runAcsStock } from "@/lib/catalog/acs/stock";
 import { awaitingOwnProject } from "@/lib/catalog/acs/routing";
 import { sharedAcsProjectId } from "@/lib/catalog/acs/config";
@@ -86,6 +97,10 @@ async function perform(job: Job, restarted: boolean): Promise<void> {
       return;
     case "upkeep":
       if (await claimScheduledJob(UPKEEP_JOB, UPKEEP_SECONDS)) await runCatalogUpkeep();
+      // Once a day: files whose store, shopper or merchant was deleted (deleting rows never removes files).
+      if (await claimScheduledJob(FILE_SWEEP_JOB, FILE_SWEEP_SECONDS)) {
+        console.log(`[jobs] file clean-up: ${JSON.stringify(await sweepOrphanedFiles())}`);
+      }
       return;
     case "stock":
       if (await claimScheduledJob(ACS_STOCK_JOB, ACS_STOCK_SECONDS)) {

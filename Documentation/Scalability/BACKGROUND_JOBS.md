@@ -26,7 +26,7 @@ The work waiting to be done is in the database in both modes, so switching loses
 | `publish-queue` | Send queued products to Google: every store's in one job while stores share one Google project; once store projects are on (`ACS_STORES_FOLDER_ID`), a job per store with products waiting, each taking only its own | 1, or `PUBLISH_JOBS` (4) stores once store projects are on |
 | `setup-reset` | Finish Start from scratch | 1 |
 | `mirror-repair` | Correct our copy of the catalogs | 1 |
-| `upkeep` | Hourly agent summaries and billing check | 1 |
+| `upkeep` | Hourly agent summaries and billing check. Once a day it also removes stored files whose store, shopper or merchant no longer exists (`storage/orphan-sweep.ts`): deleting a store or an account removes its rows but never its files. Only files more than a day old, whose name names an owner that is gone; a failed read removes nothing | 1 |
 | `acs-stock` | Every 10 minutes once store projects are on: empty the projects of stores that left, prepare new ones, hand new stores a project, watch each store's search limit ([ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md)) | 1 |
 
 The first four share 3 places in all, and hourly syncs may take only 2, so a merchant at their screen
