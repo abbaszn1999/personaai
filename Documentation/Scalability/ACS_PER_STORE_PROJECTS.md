@@ -26,7 +26,7 @@ All of this is in the new Google organization and changes nothing live.
 | **App login** `persona-runtime@autommerce-persona-control.iam.gserviceaccount.com` | Search and publish rights (Retail Admin) and the right to charge each project (Service Usage Consumer) on the folder, so it reaches every store project in it and nothing else. Its key file is next to the provisioner's, for Render's settings at release |
 | Test store projects `autommerce-store-test-1`, `psdev-f99a1bgyx6` | Used for the tests on 22 and 23 December. Taken off "My Billing Account 2" and deleted on 24 December, together with the two empty "My First Project"s Google made (`round-essence-518513-c7`, `woven-surface-518723-n5`); Google keeps a deleted project restorable for 30 days. The organization now holds only the control project. The test project's row is gone from persona-dev's `acs_projects` |
 | Proven end to end | Create project, link billing, switch on search, accept terms, set up catalog fields, publish, and search ("dress" found 52 of 60) all ran automatically |
-| **Payment account for client stores:** "My Billing Account 2" `013579-C1D749-0E85BD` | Owner's decision, 24 December, for now: open, empty (all 5 places free), and the robot that creates projects may link projects to it. `ACS_BILLING_ACCOUNT_ID` |
+| **Payment account for client stores:** "My Billing Account 2" `013579-C1D749-0E85BD` | Owner's decision, 24 December, for now: open, and the robot that creates projects may link projects to it. `ACS_BILLING_ACCOUNT_ID`. 3 of its 5 places used since 24 December: Moustache's project, Fashionista's and the ready spare |
 | A new account made for this, `0113EB-43A572-74EE09` | Created 24 December, but Google showed it as closed. Not used: renamed "Closed - not used", the robot's permission removed. Google never deletes a payment account; a closed one stays in the list and costs nothing |
 
 ### What the test taught us
@@ -48,7 +48,7 @@ All of this is in the new Google organization and changes nothing live.
 | Limit | Now | Plan |
 |---|---|---|
 | Projects in the organization | 50 | Enough for launch. Ask Google for more once about 30 are used; Google marks it as raisable. A deleted project still counts for 30 days |
-| Projects one payment account can pay for | 5 per account | **"My Billing Account 2"** pays for client stores, for now: its 5 places take the 4 live clients plus 1. Send Google's increase form for it |
+| Projects one payment account can pay for | 5 per account | **"My Billing Account 2"** pays for client stores, for now: 3 of its 5 places used (the two real clients and the spare). Send Google's increase form for it before about the second new client |
 | Searches per store | 300 a minute per project | Each new project asks Google for 1,000 a minute automatically. Big stores ask for more when needed |
 
 Payment accounts after the move:
@@ -288,7 +288,9 @@ Already affected on the live site (read on 23 December): only Moustache, 13 prod
 of stock with sizes in stock. Four are a kids' suit and three pairs of socks, kinds Moustache keeps out of
 Persona, so they left its selection and kept their sizes in stock; one shirt is unclear; the other eight are
 Tom Tailor items where Shopify still sells one size, which is right. A publish from Moustache's Setup takes
-them out: after a publish, everything it did not write goes out of stock, sizes included.
+them out: after a publish, everything it did not write goes out of stock, sizes included. Since Moustache
+moved on 24 December, its shoppers search only its own project, which holds just its current products, so
+these no longer reach them and no publish is needed.
 
 Fixed along the way, each with a test:
 - **`408afb7`:** the readiness product is stored again when it comes back without details. It was stored before
@@ -322,8 +324,8 @@ Every step is done only with the owner's yes.
 | 2. Build | Everything in "Code changes", with tests | Developer | About 1.5 weeks |
 | 3. Test on dev | Dev keeps the old shared project. One dev store is pointed at the test store project to try everything: publish, chat search, Step 5, hourly sync, webhook, start from scratch, disconnect and wipe, and the stock keeper preparing a project | Developer | 2 days |
 | 4. Release | **Done 24 December.** The two database changes on production, the code live on web and jobs (main `7466b33`), the new settings in Render. On this Render set-up the web app and the jobs each hold their own settings (no shared group), so the three shared ones went on both. **No change for shoppers**: every store still uses the old shared project | Owner's yes | 1 hour |
-| 5. Prepare | **Started 24 December, 11:57 UTC:** `ps-n5h6cbjwp1` on "My Billing Account 2". The stock keeper prepares the store projects, one in stock at a time | Automatic | About 1 hour each |
-| 6. Move, one store at a time | **Owner's decision, 24 December: only the two real clients move for now, Moustache then Fashionista.** My Store (the owner's own Shopify store) and the WooCommerce store stay on the shared project until the owner decides. **Moustache moved 24 December:** `ps-n5h6cbjwp1` filled with its 1,564 current products (1,561 in stock), the same as the products the move rewrote in its copy; the shared project still holds 684 of its older products (466 in stock) that left its selection, which its shoppers no longer see. Switched at 12:44 UTC, its catalog copy and chat summary marked to be rebuilt from its own project. **Fashionista moved the same day:** `ps-8xivxg3lhh` filled with all 53,914 products in about an hour (0 failed); every product in its copy was rewritten by the move, so no old leftovers and no copy re-check. Both projects found 29,600 products in stock; for "sneakers" every product either one found is held by the other, and the small differences between their results come from matching (a new catalog has none of the old one's learning). Switched at 16:58 UTC. Smallest store first, Fashionista last. For each: fill its project while the old one keeps serving, check that product counts match and test searches, switch, watch for a day, then the next store | Developer, owner's yes per store | About a day per store |
+| 5. Prepare | **Started 24 December, 11:57 UTC:** `ps-n5h6cbjwp1` on "My Billing Account 2". By the end of the day three were prepared: `ps-n5h6cbjwp1` (now Moustache's), `ps-8xivxg3lhh` (Fashionista's) and `ps-57ubh8dalb`, ready for the next new store. Each asked Google for 1,000 searches a minute the same day. The stock keeper prepares the store projects, one in stock at a time | Automatic | About 1 hour each |
+| 6. Move, one store at a time | **Owner's decision, 24 December: only the two real clients move for now, Moustache then Fashionista.** My Store (the owner's own Shopify store) and the WooCommerce store stay on the shared project until the owner decides. **Moustache moved 24 December:** `ps-n5h6cbjwp1` filled with its 1,564 current products (1,561 in stock), the same as the products the move rewrote in its copy; the shared project still holds 684 of its older products (466 in stock) that left its selection, which its shoppers no longer see. Switched at 12:44 UTC, its catalog copy and chat summary marked to be rebuilt from its own project (by hand; since `a214e34`, live 24 December, a switch from the admin panel does this itself, either way). **Fashionista moved the same day:** `ps-8xivxg3lhh` filled with all 53,914 products in about an hour (0 failed); every product in its copy was rewritten by the move, so no old leftovers and no copy re-check. Both projects found 29,600 products in stock; for "sneakers" every product either one found is held by the other, and the small differences between their results come from matching (a new catalog has none of the old one's learning). Switched at 16:58 UTC. Smallest store first, Fashionista last. For each: fill its project while the old one keeps serving, check that product counts match and test searches, switch, watch for a day, then the next store | Developer, owner's yes per store | About a day per store |
 | 7. Move dev | **On hold (owner, 24 December): to be discussed.** Dev gets its own folder, its own robot login and a payment account of its own (decided then, since "My Billing Account 2" now pays for client stores); each dev store gets a project like a live one | Developer, owner's yes | 1 day |
 | 8. Clean up | Waits for the decision on the stores still on the shared project (My Store, the WooCommerce store, dev). After a week with every store stable: delete everything from the old shared project, remove the fallback and the old settings, update the documents | Developer | Half a day |
 
@@ -387,8 +389,9 @@ briefly stored twice, which Google does not charge for.
 1. ~~A payment account for client stores~~ Done 24 December: "My Billing Account 2" for now (owner's
    decision), open and empty. The new account made for it showed as closed and is not used.
 2. Send **Google's increase form** for "My Billing Account 2", asking for 50 projects:
-   https://support.google.com/code/contact/billing_quota_increase. Its 5 places cover the 4 live stores and 1
-   more, so the move does not wait for Google's answer. The answers:
+   https://support.google.com/code/contact/billing_quota_increase. Postponed by the owner until everything
+   is done. 3 of its 5 places are used (Moustache, Fashionista, the spare), so it is needed before about the
+   second new client. The answers:
    - Billing account `013579-C1D749-0E85BD`
    - The account that creates the projects: `persona-provisioner@autommerce-persona-control.iam.gserviceaccount.com`
    - 50 projects, paid services
@@ -402,4 +405,5 @@ briefly stored twice, which Google does not charge for.
      through billing account 017E0E-8F6F1F-834727.
 3. ~~Confirm the defaults~~ Confirmed on 24 December: stock of 1 project for now; 1,000 searches a minute
    requested for each new store; wipe and reuse when a store leaves.
-4. Later, per phase: a yes for the release, and for each store's move.
+4. ~~A yes for the release and for each store's move~~ Given on 24 December for the release and the two real
+   clients' moves. Next: what to do with My Store, the WooCommerce store and dev.
