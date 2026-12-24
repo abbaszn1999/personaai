@@ -26,6 +26,7 @@ All of this is in the new Google organization and changes nothing live.
 | **App login** `persona-runtime@autommerce-persona-control.iam.gserviceaccount.com` | Search and publish rights (Retail Admin) and the right to charge each project (Service Usage Consumer) on the folder, so it reaches every store project in it and nothing else. Its key file is next to the provisioner's, for Render's settings at release |
 | **Test store project** `autommerce-store-test-1` | Created by the robot itself. On payment account "My Billing Account 2". Search is on, Google's terms are accepted, and it holds 60 real products copied from the dev Fashionista |
 | Proven end to end | Create project, link billing, switch on search, accept terms, set up catalog fields, publish, and search ("dress" found 52 of 60) all ran automatically |
+| **Payment account "Persona stores"** `0113EB-43A572-74EE09` | Created 24 December by admin@autommerce.com, under the organization, in USD. Managed by admin@autommerce.com and the owner's Gmail; the robot that creates projects may link projects to it (checked). `ACS_BILLING_ACCOUNT_ID` |
 
 ### What the test taught us
 
@@ -378,13 +379,26 @@ briefly stored twice, which Google does not charge for.
 
 ## Still needed from the owner
 
-1. Create the **"Persona stores"** payment account. It is not needed for building or testing ("My Billing
-   Account 2" has 4 free places for that); only from phase 5. Best a few days before the release, so that any
-   check Google makes on a new payment account (an email to confirm, a small temporary hold on the card) does
-   not hold up the move. Under **Billing**, then **Manage billing accounts**, then **Create account**:
-   organization autommerce.com, currency USD, the existing payment profile and card. Then send its id.
-2. Send **Google's increase form** for it, asking for 50 projects, once it exists. The developer writes the
-   text. Its 5 places cover the 4 live stores and 1 more, so the move does not wait for Google's answer.
+1. ~~Create the "Persona stores" payment account~~ Created on 24 December, `0113EB-43A572-74EE09`. Two things
+   are left before the release:
+   - Google shows it as closed (`open: false`), so it cannot pay for a project yet. The owner checks why
+     under **Billing**, **Persona stores**, **Overview** (a card check, or a "reopen" button).
+   - Google linked an empty "My First Project" (`woven-surface-518723-n5`) to it when it was created. That
+     takes one of its 5 places, so it is to be taken off the account.
+2. Send **Google's increase form** for it, asking for 50 projects, once it is open:
+   https://support.google.com/code/contact/billing_quota_increase. Its 5 places cover the 4 live stores and 1
+   more, so the move does not wait for Google's answer. The answers:
+   - Billing account `0113EB-43A572-74EE09`
+   - The account that creates the projects: `persona-provisioner@autommerce-persona-control.iam.gserviceaccount.com`
+   - 50 projects, paid services
+   - Reason: isolating clients or environments
+   - Description: Persona is an AI shopping assistant for online clothing stores. Each client store gets its
+     own Google Cloud project in our organization autommerce.com, running Vertex AI Search for commerce for
+     that store's catalog only, so each client's data, limits and costs stay separate. The projects are
+     created by our automation (the service account above) and reused, never deleted, when a client leaves.
+     We have 4 live client stores today and expect about 50 in the coming months. Our current production
+     project, persona-506014, already runs Vertex AI Search for commerce for these clients and is paid
+     through billing account 017E0E-8F6F1F-834727.
 3. ~~Confirm the defaults~~ Confirmed on 24 December: stock of 1 project for now; 1,000 searches a minute
    requested for each new store; wipe and reuse when a store leaves.
 4. Later, per phase: a yes for the release, and for each store's move.
