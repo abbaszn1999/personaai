@@ -97,7 +97,7 @@ PUBLISH_JOBS=4                  # optional — stores publishing at once once st
 # On the persona-jobs workflow only (never the web service): the stock keeper's settings
 ACS_PROVISIONER_CLIENT_EMAIL=...   # persona-provisioner, creates projects and links billing
 ACS_PROVISIONER_PRIVATE_KEY=...
-ACS_BILLING_ACCOUNT_ID=...         # the "Persona stores" payment account
+ACS_BILLING_ACCOUNT_ID=...         # the payment account for client store projects ("My Billing Account 2" for now)
 ACS_QUOTA_CONTACT_EMAIL=...        # optional — Google's contact for search-limit requests (else ADMIN_EMAIL)
 ACS_PROJECT_PREFIX=ps-
 ACS_RESERVE_SIZE=1                 # ready projects to keep in stock

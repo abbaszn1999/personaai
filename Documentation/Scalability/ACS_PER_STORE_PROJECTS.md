@@ -24,9 +24,10 @@ All of this is in the new Google organization and changes nothing live.
 | **Control project** `autommerce-persona-control` | Not billed. Holds the robot login that creates store projects, `persona-provisioner`. Its key file is on the owner's computer only, at `C:\Users\hasso\.persona-keys\` |
 | **Folder `persona-stores`** (ID 154914583340) | Where client store projects are created. `ACS_STORES_FOLDER_ID` |
 | **App login** `persona-runtime@autommerce-persona-control.iam.gserviceaccount.com` | Search and publish rights (Retail Admin) and the right to charge each project (Service Usage Consumer) on the folder, so it reaches every store project in it and nothing else. Its key file is next to the provisioner's, for Render's settings at release |
-| **Test store project** `autommerce-store-test-1` | Created by the robot itself. On payment account "My Billing Account 2". Search is on, Google's terms are accepted, and it holds 60 real products copied from the dev Fashionista |
+| Test store projects `autommerce-store-test-1`, `psdev-f99a1bgyx6` | Used for the tests on 22 and 23 December. Taken off "My Billing Account 2" on 24 December, so they cannot be used or charged; to be deleted. Their row is gone from persona-dev's `acs_projects` |
 | Proven end to end | Create project, link billing, switch on search, accept terms, set up catalog fields, publish, and search ("dress" found 52 of 60) all ran automatically |
-| **Payment account "Persona stores"** `0113EB-43A572-74EE09` | Created 24 December by admin@autommerce.com, under the organization, in USD. Managed by admin@autommerce.com and the owner's Gmail; the robot that creates projects may link projects to it (checked). `ACS_BILLING_ACCOUNT_ID` |
+| **Payment account for client stores:** "My Billing Account 2" `013579-C1D749-0E85BD` | Owner's decision, 24 December, for now: open, empty (all 5 places free), and the robot that creates projects may link projects to it. `ACS_BILLING_ACCOUNT_ID` |
+| A new account made for this, `0113EB-43A572-74EE09` | Created 24 December, but Google showed it as closed. Not used: renamed "Closed - not used", the robot's permission removed. Google never deletes a payment account; a closed one stays in the list and costs nothing |
 
 ### What the test taught us
 
@@ -46,24 +47,28 @@ All of this is in the new Google organization and changes nothing live.
 
 | Limit | Now | Plan |
 |---|---|---|
-| Projects in the organization | 50 (3 used) | Enough for launch. Ask Google for more once about 30 are used; Google marks it as raisable |
-| Projects one payment account can pay for | 5 per account | A new payment account **"Persona stores"** for client stores only: its 5 places take the 4 live clients plus 1. Send Google's increase form for it straight away |
+| Projects in the organization | 50 | Enough for launch. Ask Google for more once about 30 are used; Google marks it as raisable. A deleted project still counts for 30 days |
+| Projects one payment account can pay for | 5 per account | **"My Billing Account 2"** pays for client stores, for now: its 5 places take the 4 live clients plus 1. Send Google's increase form for it |
 | Searches per store | 300 a minute per project | Each new project asks Google for 1,000 a minute automatically. Big stores ask for more when needed |
 
 Payment accounts after the move:
 
 | Payment account | Pays for |
 |---|---|
-| **Persona stores** (new, belongs to autommerce.com) | Client store projects only |
-| My Billing Account 2 | Dev and test projects only (the test store project today) |
+| **My Billing Account 2** | Client store projects only, for now |
 | My Billing Account 3 | The old Persona project and the 4 AI Studio projects, unchanged |
+| To decide before phase 7 | Dev's store projects |
+
+The payment account can be changed at any time: one setting on the jobs (`ACS_BILLING_ACCOUNT_ID`), and the
+robot needs Billing Account User on the new one. A store project already on an account stays there until it is
+moved; an account must never be closed while store projects are on it.
 
 ## How it will work
 
 ### The life of a store's project
 
-1. **Preparing:** the stock keeper creates a project in the "persona-stores" folder and links it to "Persona
-   stores". It then switches on search, accepts Google's terms, sets up the catalog fields, asks Google for
+1. **Preparing:** the stock keeper creates a project in the "persona-stores" folder and links it to the
+   client stores' payment account. It then switches on search, accepts Google's terms, sets up the catalog fields, asks Google for
    the higher search limit, and waits until the catalog has settled.
 2. **Ready:** the project waits in stock.
 3. **Filling:** a store is given a ready project, and its catalog is published into it at full speed.
@@ -126,7 +131,7 @@ new functions that read it one store at a time (`catalog_queue_read_for_connecti
 |---|---|---|---|
 | `ACS_CLIENT_EMAIL`, `ACS_PRIVATE_KEY` | **New values** | Web + jobs | A new robot login, `persona-runtime`, in the control project. It reaches every store project through the folder |
 | `ACS_STORES_FOLDER_ID` | **New** | Web + jobs | The folder holding the store projects |
-| `ACS_BILLING_ACCOUNT_ID` | **New** | Jobs | "Persona stores" |
+| `ACS_BILLING_ACCOUNT_ID` | **New** | Jobs | "My Billing Account 2", `013579-C1D749-0E85BD`, for now |
 | `ACS_PROVISIONER_CLIENT_EMAIL`, `ACS_PROVISIONER_PRIVATE_KEY` | **New** | **Jobs only** | The robot that creates projects. Kept off the web servers |
 | `ACS_PROJECT_PREFIX` | **New** | Jobs | Start of new project ids, `ps-` |
 | `ACS_RESERVE_SIZE` | **New** | Jobs | Ready projects to keep: 1 until Google raises the payment account, then 3 |
@@ -313,13 +318,13 @@ Every step is done only with the owner's yes.
 
 | Phase | What happens | Who | How long |
 |---|---|---|---|
-| 1. Google set-up | Create "Persona stores" and send Google's increase form for it; then give the provisioner Billing Account User on it. (The "persona-stores" folder, the `persona-runtime` login and their permissions were created, and the product-details check passed, on 23 December) | Owner and developer | Half a day, plus Google's 2 or so days on the form |
+| 1. Google set-up | Done 24 December, except Google's increase form: "My Billing Account 2" pays for client stores for now, with all 5 places free and the provisioner allowed to use it. (The "persona-stores" folder, the `persona-runtime` login and their permissions were created, and the product-details check passed, on 23 December) | Owner and developer | Plus Google's 2 or so days on the form |
 | 2. Build | Everything in "Code changes", with tests | Developer | About 1.5 weeks |
 | 3. Test on dev | Dev keeps the old shared project. One dev store is pointed at the test store project to try everything: publish, chat search, Step 5, hourly sync, webhook, start from scratch, disconnect and wipe, and the stock keeper preparing a project | Developer | 2 days |
 | 4. Release | Code live on web and jobs, new settings in Render. **No change for shoppers**: every store still uses the old shared project | Owner's yes | 1 hour |
-| 5. Prepare | The stock keeper prepares 4 projects on "Persona stores" | Automatic | About 1 hour |
+| 5. Prepare | The stock keeper prepares the store projects on "My Billing Account 2", one in stock at a time | Automatic | About 1 hour each |
 | 6. Move, one store at a time | Smallest store first, Fashionista last. For each: fill its project while the old one keeps serving, check that product counts match and test searches, switch, watch for a day, then the next store | Developer, owner's yes per store | About a day per store |
-| 7. Move dev | Dev gets its own folder, its own robot login and "My Billing Account 2"; each dev store gets a project like a live one | Developer, owner's yes | 1 day |
+| 7. Move dev | Dev gets its own folder, its own robot login and a payment account of its own (decided then, since "My Billing Account 2" now pays for client stores); each dev store gets a project like a live one | Developer, owner's yes | 1 day |
 | 8. Clean up | After a week with every store stable: delete everything from the old shared project, remove the fallback and the old settings, update the documents | Developer | Half a day |
 
 **Way back for a moved store:** set its row back from `serving`, and it searches the old shared project
@@ -351,13 +356,13 @@ so nothing to move. Anything else left in the shared project is deleted in phase
 | When | What happens |
 |---|---|
 | Phases 1 to 6 | Nothing changes. Dev keeps using the old shared project. For testing, one dev store is pointed at the test store project, then pointed back |
-| Phase 7 | Each dev store gets its own project in a separate dev folder, on "My Billing Account 2" |
+| Phase 7 | Each dev store gets its own project in a separate dev folder, on dev's own payment account |
 | Phase 8 | The shared project is only cleaned after dev has moved, because dev reads from it until then |
 
 ## Dev
 
 Unchanged until phase 7: dev keeps using the old shared project. The new flow is tried on dev only through
-the test store project. In phase 7, dev gets its own folder, its own robot login and "My Billing Account 2",
+the test store project. In phase 7, dev gets its own folder, its own robot login and its own payment account,
 so dev can never touch a client's project. That also closes the open item about dev using the live Google
 keys.
 
@@ -379,16 +384,12 @@ briefly stored twice, which Google does not charge for.
 
 ## Still needed from the owner
 
-1. ~~Create the "Persona stores" payment account~~ Created on 24 December, `0113EB-43A572-74EE09`. Two things
-   are left before the release:
-   - Google shows it as closed (`open: false`), so it cannot pay for a project yet. The owner checks why
-     under **Billing**, **Persona stores**, **Overview** (a card check, or a "reopen" button).
-   - ~~Google linked an empty "My First Project" (`woven-surface-518723-n5`) to it when it was created~~
-     Taken off the account on 24 December: all 5 places are free.
-2. Send **Google's increase form** for it, asking for 50 projects, once it is open:
+1. ~~A payment account for client stores~~ Done 24 December: "My Billing Account 2" for now (owner's
+   decision), open and empty. The new account made for it showed as closed and is not used.
+2. Send **Google's increase form** for "My Billing Account 2", asking for 50 projects:
    https://support.google.com/code/contact/billing_quota_increase. Its 5 places cover the 4 live stores and 1
    more, so the move does not wait for Google's answer. The answers:
-   - Billing account `0113EB-43A572-74EE09`
+   - Billing account `013579-C1D749-0E85BD`
    - The account that creates the projects: `persona-provisioner@autommerce-persona-control.iam.gserviceaccount.com`
    - 50 projects, paid services
    - Reason: isolating clients or environments

@@ -11,8 +11,9 @@ searches, publishing speed or the 4 million product ceiling. The plan, with ever
 [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md). It replaces item 1 below, and closes item 5 once
 dev moves too.
 
-Built and tested on dev on 23 December, on the branch `acs-per-store-projects` (not yet on main). Next: the
-owner's "Persona stores" payment account, then the release with the owner's yes.
+Built and tested on dev on 23 December, on the branch `acs-per-store-projects` (not yet on main). Client store
+projects will be paid by "My Billing Account 2" for now, open and empty since 24 December. Next: the release,
+with the owner's yes.
 
 ## Left from the deleted-product fix: one publish of Moustache
 
@@ -29,7 +30,7 @@ scores 6 out of 10: it is shared by every store, so one busy store uses up the s
 
 | # | What | Why it matters | Who, how long |
 |---|---|---|---|
-| 1 | Google limits: replaced by the per-store plan. Each store project asks Google for its own search limit (1,000 a minute), and the new "Persona stores" payment account needs Google's increase form beyond 5 projects | Every chat error in the 150-shopper test was a refused search. The shared project's product quota caps Persona at about 7 large stores | Owner: the payment account and the form, see [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md) |
+| 1 | Google limits: replaced by the per-store plan. Each store project asks Google for its own search limit (1,000 a minute), and "My Billing Account 2", which pays for client store projects, needs Google's increase form beyond 5 projects | Every chat error in the 150-shopper test was a refused search. The shared project's product quota caps Persona at about 7 large stores | Owner: the payment account and the form, see [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md) |
 | 2 | Move the Gemini account to Tier 3, and check the OpenAI account's image limits | Tier 2 allows 15,000 images a day for all stores together; 10 large stores need about 20,000. Fashionista and Moustache Stores use OpenAI (the "Fast" engine), whose limits were not measured | Owner |
 | 3 | Move the production database from Small to Medium (about $60 a month) before 5 large stores | Memory and disk speed for several large catalogs | Owner, a few minutes offline |
 | 4 | Let Render add more than 4 web servers | Caps the widget at peak traffic: try-on, for one, is 96 at once per server, so 384 at most | Owner, a setting; costs a server each |
