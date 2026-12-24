@@ -11,9 +11,9 @@ searches, publishing speed or the 4 million product ceiling. The plan, with ever
 [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md). It replaces item 1 below, and closes item 5 once
 dev moves too.
 
-Built and tested on dev on 23 December, on the branch `acs-per-store-projects` (not yet on main). Client store
-projects will be paid by "My Billing Account 2" for now, open and empty since 24 December. Next: the release,
-with the owner's yes.
+Released on 24 December, with no change for shoppers yet. Client store projects are paid by "My Billing Account
+2" for now, and the first one is being prepared. Next: the 4 live stores move one at a time, each with the owner's
+yes, then dev, then the clean-up.
 
 ## Left from the deleted-product fix: one publish of Moustache
 

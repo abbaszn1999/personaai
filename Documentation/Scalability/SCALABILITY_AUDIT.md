@@ -27,6 +27,7 @@ New documents about this work go in this folder too.
 - 21 December: the widget's store lookup is kept for 15 seconds on each server, and a nightly job (`run_nightly_upkeep`, 03:17 UTC) keeps a week of scheduled-job history, 200 days of widget visits and 30 days of the queue's archive.
 - 22 December: try-on takes 96 renders at once per server instead of 6, and a render waits up to 60 s for a place instead of 30 (`render-gate.ts`). Garment photos are sent as the store serves them up to 4,096 px (Google bills them the same as small ones), Shopify garments are fetched ready-sized, no store is asked for AVIF, and downloads are limited to 24 at a time per store: a render now costs the server 0.05 s of processor instead of up to 4.75 s. See [Try-on capacity](#try-on-capacity-22-december).
 - 24 December: a product deleted in the store, or one leaving the selected categories, now has its sizes taken out of stock in Google too, not only its own record. The sizes were looked up with a search, which answers with products, never sizes, so the chat's in-stock search kept finding such a product. A publish from Moustache's Setup clears the few products it affected before (see [OPEN_ITEMS.md](OPEN_ITEMS.md)).
+- 24 December: one Google search project per store is released. Every store still uses the shared project until it moves; new store projects are prepared on "My Billing Account 2". See [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md).
 
 Also fixed along the way, outside the table, and live in production since 18 December at the latest:
 

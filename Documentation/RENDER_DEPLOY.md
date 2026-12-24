@@ -94,6 +94,8 @@ ACS_BRANCH_ID=0
 ACS_STORES_FOLDER_ID=...
 PUBLISH_JOBS=4                  # optional — stores publishing at once once store projects are on
 
+# Where no persona-secrets group is linked (as on the live set-up in December 2026), the web service and the
+# workflow each hold their own copy of the shared settings: put the ACS ones above on both.
 # On the persona-jobs workflow only (never the web service): the stock keeper's settings
 ACS_PROVISIONER_CLIENT_EMAIL=...   # persona-provisioner, creates projects and links billing
 ACS_PROVISIONER_PRIVATE_KEY=...
