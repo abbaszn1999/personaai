@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const getStoreProject = vi.fn();
 vi.mock("@/lib/db/acs-projects", () => ({ getStoreProject: (...args: unknown[]) => getStoreProject(...args) }));
 
-import { acsReadConfig, acsWalkConfig, acsWriteConfigs, forgetAcsRoutes } from "./routing";
+import { acsReadConfig, acsWalkConfig, acsWriteConfigs, awaitingOwnProject, forgetAcsRoutes } from "./routing";
 
 const STORE = "11111111-1111-1111-1111-111111111111";
 const saved = { project: process.env.ACS_PROJECT_ID, folder: process.env.ACS_STORES_FOLDER_ID };
@@ -101,5 +101,36 @@ describe("acs routing", () => {
   it("refuses a malformed store id before reading anything", async () => {
     await expect(acsReadConfig("not-a-store")).rejects.toThrow(/malformed connection id/);
     expect(getStoreProject).not.toHaveBeenCalled();
+  });
+
+  describe("a store waiting for its own project", () => {
+    it("waits on the live site, with no shared project and no project of its own", async () => {
+      delete process.env.ACS_PROJECT_ID;
+      getStoreProject.mockResolvedValue(null);
+      await expect(awaitingOwnProject(STORE)).resolves.toBe(true);
+    });
+
+    it("stops waiting once it has a project, whatever its status", async () => {
+      delete process.env.ACS_PROJECT_ID;
+      getStoreProject.mockResolvedValue({ projectId: "ps-own", status: "serving" });
+      await expect(awaitingOwnProject(STORE)).resolves.toBe(false);
+    });
+
+    it("never waits where a shared project still answers, or store projects are off, and reads nothing then", async () => {
+      await expect(awaitingOwnProject(STORE)).resolves.toBe(false);
+      delete process.env.ACS_STORES_FOLDER_ID;
+      delete process.env.ACS_PROJECT_ID;
+      await expect(awaitingOwnProject(STORE)).resolves.toBe(false);
+      expect(getStoreProject).not.toHaveBeenCalled();
+    });
+
+    it("is answered from the same minute-long memory as the routes", async () => {
+      delete process.env.ACS_PROJECT_ID;
+      getStoreProject.mockResolvedValue(null);
+      await awaitingOwnProject(STORE);
+      await awaitingOwnProject(STORE);
+      await expect(acsWriteConfigs(STORE)).rejects.toThrow(/no Google search project/);
+      expect(getStoreProject).toHaveBeenCalledTimes(1);
+    });
   });
 });

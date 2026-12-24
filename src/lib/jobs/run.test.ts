@@ -37,6 +37,11 @@ vi.mock("@/lib/db/sizing-runs", () => ({
 vi.mock("@/lib/sizing/jobs", () => ({ claimAndAdvanceSizingRun: () => claimAndAdvanceSizingRun() }));
 vi.mock("@/lib/db/store-connections", () => ({ getStoreConnectionById: (id: string) => getStoreConnectionById(id) }));
 vi.mock("@/lib/catalog/enqueue-sync", () => ({ startCatalogBackfill: (...args: unknown[]) => startCatalogBackfill(...args) }));
+const awaitingOwnProject = vi.fn<(connectionId: string) => Promise<boolean>>(async () => false);
+vi.mock("@/lib/catalog/acs/routing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/catalog/acs/routing")>()),
+  awaitingOwnProject: (id: string) => awaitingOwnProject(id),
+}));
 const recordScheduledJobAt = vi.fn<(name: string, at: number) => Promise<void>>(async () => undefined);
 vi.mock("@/lib/db/scheduled-jobs", () => ({
   claimScheduledJob: () => claimScheduledJob(),
@@ -65,6 +70,7 @@ beforeEach(() => {
   claimAndAdvanceSizingRun.mockReset().mockResolvedValue({ outcome: "advanced" });
   runSetupResetCleanupPass.mockReset().mockResolvedValue([]);
   startCatalogBackfill.mockReset().mockResolvedValue({ enqueued: 3 });
+  awaitingOwnProject.mockReset().mockResolvedValue(false);
 });
 
 afterEach(() => {
@@ -92,6 +98,14 @@ describe("runBackgroundJob", () => {
     finishBackgroundJob.mockImplementation(async () => void order.push("job given up"));
     await runBackgroundJob({ kind: "backfill", subject: "s" }, "t");
     expect(order).toEqual(["leftovers removed", "job given up"]);
+  });
+
+  it("leaves a store still waiting for its own Google project pending, without walking its catalog", async () => {
+    getStoreConnectionById.mockResolvedValue({ id: "s", catalogSyncStatus: "pending", catalogSyncTotal: 0, catalogPendingCategoryIds: [] });
+    awaitingOwnProject.mockResolvedValue(true);
+    await runBackgroundJob({ kind: "backfill", subject: "s" }, "t");
+    expect(awaitingOwnProject).toHaveBeenCalledWith("s");
+    expect(startCatalogBackfill).not.toHaveBeenCalled();
   });
 
   it("cools a failed job down instead of freeing it for an instant restart", async () => {

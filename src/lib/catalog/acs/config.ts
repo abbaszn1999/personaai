@@ -42,6 +42,15 @@ export function isAcsConfigured(): boolean {
   return Boolean(process.env.ACS_PROJECT_ID) || storeProjectsEnabled();
 }
 
+/** Where stores' Google calls go, in one line for the startup log: the live site names no shared project. */
+export function describeAcsSetup(): string {
+  const shared = sharedAcsProjectId();
+  if (storeProjectsEnabled()) {
+    return shared ? `each store on its own project; shared project ${shared} still set` : "each store on its own project; no shared project";
+  }
+  return shared ? `every store on the shared project ${shared}` : "not set up";
+}
+
 /** The project every store shared before having its own; null once it is retired. */
 export function sharedAcsProjectId(): string | null {
   return process.env.ACS_PROJECT_ID || null;

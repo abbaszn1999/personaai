@@ -5,7 +5,9 @@ import { assertConnectionId } from "./isolation";
 /**
  * Which Google project a store's ACS calls go to (Documentation/Scalability/ACS_PER_STORE_PROJECTS.md).
  *
- * - No project of its own yet: the shared project, for reads and writes.
+ * - No project of its own yet: the shared project, for reads and writes. The live site has no shared
+ *   project (it is dev's only), so there such a store has nowhere to go: it waits for its own
+ *   (`awaitingOwnProject`), and a call that reaches here anyway fails rather than going elsewhere.
  * - `filling` (its catalog is going into its own project): reads from the shared project, which still
  *   answers its shoppers; writes to both, so the new project is complete at the switch.
  * - `serving`: its own project only.
@@ -81,6 +83,19 @@ export async function acsWriteConfigs(connectionId: string): Promise<AcsConfig[]
   const targets = [...new Set([shared, project?.projectId].filter((id): id is string => Boolean(id)))];
   if (targets.length === 0) throw noProject(connectionId);
   return targets.map(acsConfigFor);
+}
+
+/**
+ * Whether a store must wait for a Google project of its own before anything of its catalog can go to
+ * Google: store projects are on, there is no shared project to fall back to (the live site has none),
+ * and the store has none yet. That is a new store that connected while the stock was empty; the stock
+ * keeper hands it the next ready project, and its first publish starts then. Read through the same
+ * minute-long memory as every route, so asking often costs nothing.
+ */
+export async function awaitingOwnProject(connectionId: string): Promise<boolean> {
+  if (!storeProjectsEnabled() || sharedAcsProjectId()) return false;
+  assertConnectionId(connectionId);
+  return !(await storeProject(connectionId));
 }
 
 /** The project to walk for one store's catalog: its read project, or undefined (the shared project,

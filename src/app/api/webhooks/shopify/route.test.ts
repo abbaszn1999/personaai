@@ -15,6 +15,11 @@ vi.mock("@/lib/shopify/client", () => ({
 }));
 vi.mock("@/lib/utils/crypto", () => ({ decodeCredentials: vi.fn(() => ({ clientSecret: "secret" })) }));
 vi.mock("@/lib/utils/internal-auth", () => ({ verifyHmacSignature: vi.fn(() => true) }));
+const awaitingOwnProject = vi.hoisted(() => vi.fn<(connectionId: string) => Promise<boolean>>(async () => false));
+vi.mock("@/lib/catalog/acs/routing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/catalog/acs/routing")>()),
+  awaitingOwnProject: (id: string) => awaitingOwnProject(id),
+}));
 
 import { indexProductIfInScope } from "@/lib/catalog/index-product";
 import { markAcsProductOutOfStock } from "@/lib/catalog/acs/sync";
@@ -50,6 +55,28 @@ describe("POST /api/webhooks/shopify", () => {
     vi.mocked(verifyHmacSignature).mockReturnValue(true);
     vi.mocked(mapShopifyWebhookProduct).mockReturnValue({ externalId: "gid://shopify/Product/1" } as never);
     vi.mocked(indexProductIfInScope).mockResolvedValue("indexed" as never);
+    awaitingOwnProject.mockReset().mockResolvedValue(false);
+  });
+
+  it("leaves a store still waiting for its own Google project alone: its first publish carries every product", async () => {
+    awaitingOwnProject.mockResolvedValue(true);
+
+    const update = await POST(delivery("products/update"));
+    const removal = await POST(delivery("products/delete"));
+    await webhookWorkIdle("connection-1");
+
+    expect(update.status).toBe(200);
+    expect(await update.json()).toEqual({ ignored: "waiting for its Google project" });
+    expect(removal.status).toBe(200);
+    expect(indexProductIfInScope).not.toHaveBeenCalled();
+    expect(markAcsProductOutOfStock).not.toHaveBeenCalled();
+  });
+
+  it("still records a waiting store's sales", async () => {
+    awaitingOwnProject.mockResolvedValue(true);
+    const response = await POST(delivery("orders/paid", { id: 99 }));
+    expect(response.status).toBe(200);
+    expect(applyShopifyOrderTopic).toHaveBeenCalledWith(connection, "orders/paid", { id: 99 });
   });
 
   it.each(["orders/paid", "orders/cancelled", "refunds/create"])(

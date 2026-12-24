@@ -16,6 +16,10 @@ export async function register(): Promise<void> {
   const { connectSharedCounts } = await import("@/lib/rate-limit/shared-counts");
   connectSharedCounts();
 
+  // Where stores' Google searches go, so the live site's settings can be read from its logs.
+  const { describeAcsSetup } = await import("@/lib/catalog/acs/config");
+  console.log(`[acs] ${describeAcsSetup()}`);
+
   const { isCatalogWorkerEnabled, startCatalogWorker } = await import("@/lib/catalog/worker");
   if (!isCatalogWorkerEnabled()) return;
 

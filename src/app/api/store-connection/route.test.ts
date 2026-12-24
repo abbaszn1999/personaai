@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import { DELETE, PATCH, sanitizeStyleGuide } from "./route";
 import { STYLE_GUIDE_MAX_LENGTH } from "@/modules/store/types";
@@ -234,8 +234,14 @@ describe("PATCH /api/store-connection — category cutover", () => {
 });
 
 describe("DELETE /api/store-connection", () => {
+  const savedShared = process.env.ACS_PROJECT_ID;
+  const savedFolder = process.env.ACS_STORES_FOLDER_ID;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    // Every store on the shared project, as on dev.
+    process.env.ACS_PROJECT_ID = "shared-project";
+    delete process.env.ACS_STORES_FOLDER_ID;
     vi.mocked(getCurrentUser).mockResolvedValue({ id: "user-1" } as never);
     vi.mocked(getStoreConnectionByOwner).mockResolvedValue(baseRow());
     vi.mocked(updateStoreConnection).mockResolvedValue(baseRow({ status: "disconnected" }));
@@ -266,5 +272,26 @@ describe("DELETE /api/store-connection", () => {
     expect(data.error).toContain("ACS");
     expect(deleteStoreConnection).not.toHaveBeenCalled();
     expect(updateStoreConnection).toHaveBeenLastCalledWith("user-1", { status: "connected" });
+  });
+
+  it("deletes nothing in Google one by one on the live site, where a store has its own project or nothing there", async () => {
+    // No shared project: a store's own project is emptied in one go once its connection is gone, and a
+    // store still waiting for one has nothing in Google.
+    delete process.env.ACS_PROJECT_ID;
+    process.env.ACS_STORES_FOLDER_ID = "154914583340";
+
+    const res = await DELETE();
+
+    expect(res.status).toBe(200);
+    expect(purgeConnectionFromQueue).toHaveBeenCalledWith("conn-1");
+    expect(deleteAllAcsProductsForConnection).not.toHaveBeenCalled();
+    expect(deleteStoreConnection).toHaveBeenCalledWith("user-1");
+  });
+
+  afterEach(() => {
+    if (savedShared === undefined) delete process.env.ACS_PROJECT_ID;
+    else process.env.ACS_PROJECT_ID = savedShared;
+    if (savedFolder === undefined) delete process.env.ACS_STORES_FOLDER_ID;
+    else process.env.ACS_STORES_FOLDER_ID = savedFolder;
   });
 });

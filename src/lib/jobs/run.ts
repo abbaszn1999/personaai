@@ -15,6 +15,8 @@ import { claimAndAdvanceSizingRun } from "@/lib/sizing/jobs";
 import { jobKey, type Job } from "./kinds";
 import { ACS_STOCK_JOB, ACS_STOCK_SECONDS, STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS, storeSyncSlotAt } from "./schedule";
 import { runAcsStock } from "@/lib/catalog/acs/stock";
+import { awaitingOwnProject } from "@/lib/catalog/acs/routing";
+import { sharedAcsProjectId } from "@/lib/catalog/acs/config";
 
 /** How long a machine that stopped reporting keeps its job. Several heartbeats, so a slow database
  *  does not cost a healthy machine its job. */
@@ -88,7 +90,8 @@ async function perform(job: Job, restarted: boolean): Promise<void> {
     case "stock":
       if (await claimScheduledJob(ACS_STOCK_JOB, ACS_STOCK_SECONDS)) {
         const report = await runAcsStock();
-        if (report) console.log(`[jobs] stock: ${JSON.stringify(report)}`);
+        // `shared` says whether this machine still names a shared Google project: the live site has none.
+        if (report) console.log(`[jobs] stock: ${JSON.stringify({ ...report, shared: sharedAcsProjectId() ?? "none" })}`);
       }
       return;
   }
@@ -168,6 +171,8 @@ async function backfillStore(connectionId: string): Promise<void> {
   // `indexing` without a total is a walk that never finished: this machine's predecessor's.
   const interrupted = connection?.catalogSyncStatus === "indexing" && connection.catalogSyncTotal === 0;
   if (!connection || (connection.catalogSyncStatus !== "pending" && !interrupted)) return;
+  // Left pending until the stock keeper hands the store a Google project of its own.
+  if (await awaitingOwnProject(connectionId)) return;
   const onlyCategoryIds = connection.catalogPendingCategoryIds.length ? connection.catalogPendingCategoryIds : undefined;
   const { enqueued } = await startCatalogBackfill(connection, { onlyCategoryIds });
   console.log(`[jobs] backfill: queued ${enqueued} product(s) for ${connectionId}`);

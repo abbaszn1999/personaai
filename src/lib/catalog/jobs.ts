@@ -1,4 +1,5 @@
 import { startCatalogBackfill } from "./enqueue-sync";
+import { awaitingOwnProject } from "./acs/routing";
 import { listConnectionsBySyncStatus } from "@/lib/db/store-connections";
 
 export interface EnqueuePassResult {
@@ -22,6 +23,10 @@ export async function runCatalogEnqueuePass(): Promise<EnqueuePassResult[]> {
   // that are also serving live shoppers.
   for (const connection of pending) {
     try {
+      // A store still waiting for its own Google project stays pending, and starts on the first pass
+      // after the stock keeper hands it one: there is no other project its catalog may go to.
+      if (await awaitingOwnProject(connection.id)) continue;
+
       // A non-empty pending list means the merchant added categories to a catalog that is
       // already indexed, so only those need walking. Empty means the first index of a fresh
       // selection, where the whole selection is the work.

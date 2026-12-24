@@ -1,4 +1,5 @@
 import { listAcsProjects, type AcsProjectRow } from "@/lib/db/acs-projects";
+import { sharedAcsProjectId } from "@/lib/catalog/acs/config";
 import { db } from "@/lib/supabase/server";
 
 /**
@@ -13,6 +14,8 @@ export interface MerchantAcsCard {
   catalogSyncStatus: string;
   syncedAt: string | null;
   project: AcsProjectRow | null;
+  /** Whether there is a shared project a store can be on, or move off: none on the live site. */
+  sharedProject: boolean;
   /** Google documents the store has, by availability, from its catalog copy. */
   documents: { inStock: number; outOfStock: number };
   searches: { last24h: number; last30d: number };
@@ -53,6 +56,7 @@ export async function getMerchantAcsCard(ownerId: string): Promise<MerchantAcsCa
     catalogSyncStatus: String(store.catalog_sync_status ?? "idle"),
     syncedAt: (store.synced_at as string | null) ?? null,
     project: (project as AcsProjectRow | null) ?? null,
+    sharedProject: Boolean(sharedAcsProjectId()),
     documents,
     searches,
   };

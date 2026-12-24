@@ -99,6 +99,11 @@ export async function POST(req: Request) {
 
       case "start-move": {
         if (!body.connectionId) return bad("connectionId is required");
+        // A move is off a shared project. Without one (the live site), a store without a project is
+        // handed one from stock automatically, serving from the start.
+        if (!sharedAcsProjectId()) {
+          return bad("There is no shared project to move from: a store without a project is handed one from stock automatically.", 409);
+        }
         const connection = await getStoreConnectionById(body.connectionId);
         if (!connection) return bad("No such store", 404);
         if (await getStoreProject(body.connectionId)) return bad("This store already has a project", 409);

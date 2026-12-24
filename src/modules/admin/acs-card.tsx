@@ -37,7 +37,9 @@ export function AcsCard({ card }: { card: MerchantAcsCard | null }) {
   const usage = (project?.usage ?? {}) as { searchLimitPerMinute?: number | null; busiestSearchMinute24h?: number | null };
   const limit = usage.searchLimitPerMinute ?? project?.search_quota_granted ?? null;
   const buttons: AcsActionButton[] = [];
-  if (!project && card.catalogSyncStatus !== "idle") {
+  // Moving is off a shared project; where there is none (the live site), every store takes its own
+  // project from stock, and nothing here can send it anywhere else.
+  if (!project && card.sharedProject && card.catalogSyncStatus !== "idle") {
     buttons.push({
       label: "Start moving to its own project",
       action: "start-move",
@@ -45,7 +47,7 @@ export function AcsCard({ card }: { card: MerchantAcsCard | null }) {
       confirm: "Take a ready project for this store and publish its whole catalog into it? The shared project keeps answering its shoppers until you switch.",
     });
   }
-  if (project?.status === "filling" || project?.status === "serving") {
+  if (card.sharedProject && (project?.status === "filling" || project?.status === "serving")) {
     buttons.push({ label: "Compare product counts", action: "compare", connectionId: card.connectionId, confirm: "Count the products this store's search finds in each project?" });
   }
   if (project?.status === "filling") {
@@ -57,7 +59,7 @@ export function AcsCard({ card }: { card: MerchantAcsCard | null }) {
       variant: "outline",
     });
   }
-  if (project?.status === "serving") {
+  if (card.sharedProject && project?.status === "serving") {
     buttons.push({
       label: "Switch back to the shared project",
       action: "switch-back",
@@ -78,7 +80,7 @@ export function AcsCard({ card }: { card: MerchantAcsCard | null }) {
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">Google search</h2>
         <Badge variant={project?.status === "serving" ? "success" : project?.status === "failed" ? "warning" : "default"}>
-          {project ? (STATUS_LABEL[project.status] ?? project.status) : "On the shared project"}
+          {project ? (STATUS_LABEL[project.status] ?? project.status) : card.sharedProject ? "On the shared project" : "Waiting for its own project"}
         </Badge>
       </div>
 
@@ -90,7 +92,7 @@ export function AcsCard({ card }: { card: MerchantAcsCard | null }) {
               {project.project_id}
             </a>
           ) : (
-            <p>Shared</p>
+            <p>{card.sharedProject ? "Shared" : "None yet: handed one from stock as soon as one is ready"}</p>
           )}
           {project?.serving_since && <p className="text-xs text-[var(--color-text-muted)]">Own project since {when(project.serving_since)}</p>}
         </div>
@@ -108,7 +110,7 @@ export function AcsCard({ card }: { card: MerchantAcsCard | null }) {
         </div>
         <div>
           <p className="text-xs text-[var(--color-text-muted)]">Search limit</p>
-          <p>{limit ? `${limit.toLocaleString()} a minute` : project ? "Not read yet" : "Shared by every store"}</p>
+          <p>{limit ? `${limit.toLocaleString()} a minute` : project ? "Not read yet" : card.sharedProject ? "Shared by every store" : "—"}</p>
           <p className="text-xs text-[var(--color-text-muted)]">
             Busiest minute (24 h): {usage.busiestSearchMinute24h ?? "—"}
             {project?.search_quota_requested ? ` · asked for ${project.search_quota_requested.toLocaleString()}` : ""}

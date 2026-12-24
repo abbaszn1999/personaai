@@ -1,6 +1,7 @@
 import { sweepAcsProductsForConnection } from "@/lib/catalog/acs/catalog-reads";
 import { purgeStoreProjectProducts } from "@/lib/catalog/acs/provision";
 import { ownServingProject } from "@/lib/catalog/acs/store-projects";
+import { awaitingOwnProject } from "@/lib/catalog/acs/routing";
 import { clearAcsStageFiveCache } from "@/lib/catalog/acs/stage-five-listing";
 import { clearGeneratedStageFiveCache } from "@/lib/catalog/acs/stage-five-preview";
 import { markPathConfigStale } from "@/lib/catalog/path-config/rebuild";
@@ -113,6 +114,9 @@ export async function cleanAcsAfterReset(connectionId: string): Promise<SetupRes
   };
 
   try {
+    // A store still waiting for its own Google project has nothing in Google to clear.
+    if (await awaitingOwnProject(connectionId)) return finish(connectionId, { deleted: removed, total: removed });
+
     // A store on its own Google project has every product there deleted in one go, in minutes even
     // for a large catalog. The sweep below then proves nothing is left, as it does for every store.
     const ownProject = await ownServingProject(connectionId);

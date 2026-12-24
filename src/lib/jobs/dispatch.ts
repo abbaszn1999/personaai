@@ -16,6 +16,7 @@ import { publishPerStore, type WorkflowsTarget } from "./mode";
 import { startTaskRun } from "./render-api";
 import { ACS_STOCK_JOB, ACS_STOCK_SECONDS, STORE_SYNC_JOB, STORE_SYNC_SECONDS, UPKEEP_JOB, UPKEEP_SECONDS } from "./schedule";
 import { storeProjectsEnabled } from "@/lib/catalog/acs/config";
+import { awaitingOwnProject } from "@/lib/catalog/acs/routing";
 
 /** How long a run may take to report for work before the job is given to another machine. */
 export const START_LEASE_SECONDS = 300;
@@ -90,9 +91,19 @@ async function listDueJobs(): Promise<Job[]> {
   const due: Job[] = [];
   due.push(...(await duePublishJobs(depth)));
   if (resets.length > 0) due.push({ kind: "reset", subject: "" });
-  for (const run of runs) due.push({ kind: "setup", subject: run.id });
+  // A publish for a store still waiting for its own Google project is not started: it stays waiting and
+  // is started here once the stock keeper hands the store a project. A check that fails starts the job,
+  // which checks again itself.
+  const waiting = (connectionId: string) => awaitingOwnProject(connectionId).catch(() => false);
+  for (const run of runs) {
+    if (run.stage === "publish" && (await waiting(run.connectionId))) continue;
+    due.push({ kind: "setup", subject: run.id });
+  }
   for (const store of columns) due.push({ kind: "columns", subject: store.id });
-  for (const store of backfills) due.push({ kind: "backfill", subject: store.id });
+  for (const store of backfills) {
+    if (await waiting(store.id)) continue;
+    due.push({ kind: "backfill", subject: store.id });
+  }
 
   if (Date.now() >= nextScheduleCheck) {
     nextScheduleCheck = Date.now() + SCHEDULE_CHECK_MS;

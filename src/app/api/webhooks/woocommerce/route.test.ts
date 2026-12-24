@@ -14,6 +14,11 @@ vi.mock("@/lib/utils/internal-auth", () => ({
   deriveWebhookSecret: vi.fn(() => "secret"),
   verifyHmacSignature: vi.fn(() => true),
 }));
+const awaitingOwnProject = vi.hoisted(() => vi.fn<(connectionId: string) => Promise<boolean>>(async () => false));
+vi.mock("@/lib/catalog/acs/routing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/catalog/acs/routing")>()),
+  awaitingOwnProject: (id: string) => awaitingOwnProject(id),
+}));
 
 import { indexProductIfInScope } from "@/lib/catalog/index-product";
 import { getStoreConnectionsByStoreUrl } from "@/lib/db/store-connections";
@@ -43,6 +48,20 @@ describe("POST /api/webhooks/woocommerce", () => {
     vi.mocked(verifyHmacSignature).mockReturnValue(true);
     vi.mocked(mapWooWebhookProduct).mockReturnValue({ externalId: "5" } as never);
     vi.mocked(indexProductIfInScope).mockResolvedValue("indexed" as never);
+    awaitingOwnProject.mockReset().mockResolvedValue(false);
+  });
+
+  it("leaves a store still waiting for its own Google project alone, but still records its sales", async () => {
+    awaitingOwnProject.mockResolvedValue(true);
+
+    const update = await POST(delivery("product.updated"));
+    expect(update.status).toBe(200);
+    expect(await update.json()).toEqual({ ignored: "waiting for its Google project" });
+    expect(indexProductIfInScope).not.toHaveBeenCalled();
+
+    const order = await POST(delivery("order.created", { id: 42 }));
+    expect(order.status).toBe(200);
+    expect(applyWooOrder).toHaveBeenCalledWith(connection, { id: 42 });
   });
 
   it.each(["order.created", "order.updated"])("routes %s to sales attribution", async (topic) => {

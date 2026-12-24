@@ -8,6 +8,7 @@ import { noteStoreProductChanged } from "@/lib/catalog/catalog-change";
 import { mapWooWebhookProduct } from "@/lib/woocommerce/client";
 import { markSyncProductsRemoved } from "@/lib/db/sync-new-products";
 import { deriveWebhookSecret, verifyHmacSignature } from "@/lib/utils/internal-auth";
+import { awaitingOwnProject } from "@/lib/catalog/acs/routing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -54,6 +55,12 @@ export async function POST(request: Request) {
     // A deleted order is no evidence about a sale already recorded, so it is acknowledged and left.
     if (topic.startsWith("order.")) {
       return Response.json({ ignored: topic });
+    }
+
+    // A store still waiting for its own Google project has nothing there to change yet: its first
+    // publish, which starts once it has one, carries every product as it is then.
+    if (await awaitingOwnProject(connection.id).catch(() => false)) {
+      return Response.json({ ignored: "waiting for its Google project" });
     }
 
     if (topic === "product.deleted") {

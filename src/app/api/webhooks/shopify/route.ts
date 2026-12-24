@@ -9,6 +9,7 @@ import { decodeCredentials } from "@/lib/utils/crypto";
 import { markSyncProductsRemoved } from "@/lib/db/sync-new-products";
 import { verifyHmacSignature } from "@/lib/utils/internal-auth";
 import { scheduleWebhookWork } from "@/lib/catalog/webhook-work";
+import { awaitingOwnProject } from "@/lib/catalog/acs/routing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -62,6 +63,12 @@ export async function POST(request: Request) {
     if (topic.startsWith("orders/") || topic.startsWith("refunds/")) {
       await applyShopifyOrderTopic(connection, topic, payload);
       return Response.json({ handled: topic });
+    }
+
+    // A store still waiting for its own Google project has nothing there to change yet: its first
+    // publish, which starts once it has one, carries every product as it is then.
+    if (await awaitingOwnProject(connection.id).catch(() => false)) {
+      return Response.json({ ignored: "waiting for its Google project" });
     }
 
     // Product work is answered at once and done in the background, a few at a time per store

@@ -4,6 +4,7 @@ import {
   listSizingProductRecordsPage,
 } from "@/lib/db/sizing-product-records";
 import { startCatalogBackfill } from "@/lib/catalog/enqueue-sync";
+import { awaitingOwnProject } from "@/lib/catalog/acs/routing";
 import {
   claimSizingRun,
   failSizingRun,
@@ -309,6 +310,12 @@ async function advanceRun(run: SizingRunRow): Promise<SizingPassResult> {
       }
 
       case "publish": {
+        // Handed back unstarted while the store still waits for its own Google project: the job
+        // scheduler starts it again once the stock keeper hands the store one.
+        if (await awaitingOwnProject(connection.id)) {
+          await updateSizingRun(run.id, { status: "pending" });
+          return { ...base, outcome: "skipped" };
+        }
         if (run.kind === "delta") {
           await updateSizingRun(run.id, { status: "running", phase: null, error: null });
           const result = await runDeltaPublish(connection, run);

@@ -32,6 +32,7 @@ import {
 import { purgeConnectionFromQueue } from "@/lib/db/catalog-queue";
 import { deleteAllAcsProductsForConnection } from "@/lib/catalog/acs/catalog-reads";
 import { claimProjectForNewStore, ownServingProject } from "@/lib/catalog/acs/store-projects";
+import { sharedAcsProjectId } from "@/lib/catalog/acs/config";
 import { parseSkuParentOverrides } from "@/lib/catalog/category-parents";
 import { DEFAULT_SIZE_SETTINGS, parseSizeSettings } from "@/lib/sizing/size-types";
 import { deriveWebhookSecret } from "@/lib/utils/internal-auth";
@@ -451,9 +452,10 @@ export async function DELETE() {
         }
 
         // A store on its own Google project needs no deleting here: once its connection is gone, the
-        // project is emptied in one go and returned to stock (acs/stock.ts). A store still on the shared
-        // project, or moving off it, has its products there deleted one by one.
-        if (!(await ownServingProject(existing.id))) {
+        // project is emptied in one go and returned to stock (acs/stock.ts). Without a shared project (the
+        // live site) that is every store, as one still waiting for a project has nothing in Google. A
+        // store still on the shared project, or moving off it, has its products there deleted one by one.
+        if (sharedAcsProjectId() && !(await ownServingProject(existing.id))) {
           const deleted = await deleteAllAcsProductsForConnection(existing.id);
           if (deleted > 0) {
             console.log(`[store-connection DELETE] deleted ${deleted} ACS product(s) for ${existing.id}`);

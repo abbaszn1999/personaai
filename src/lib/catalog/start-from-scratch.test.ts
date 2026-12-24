@@ -43,6 +43,11 @@ vi.mock("@/lib/catalog/acs/catalog-reads", () => ({
 vi.mock("@/lib/catalog/path-config/rebuild", () => ({ markPathConfigStale: vi.fn(async () => undefined) }));
 vi.mock("@/lib/catalog/acs/stage-five-preview", () => ({ clearGeneratedStageFiveCache: vi.fn() }));
 vi.mock("@/lib/catalog/acs/stage-five-listing", () => ({ clearAcsStageFiveCache: vi.fn() }));
+const awaitingOwnProject = vi.fn<(connectionId: string) => Promise<boolean>>(async () => false);
+vi.mock("@/lib/catalog/acs/routing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/catalog/acs/routing")>()),
+  awaitingOwnProject: (id: string) => awaitingOwnProject(id),
+}));
 
 const { cleanAcsAfterReset, resetSetupData, restartAcsCleanup, runSetupResetCleanupPass } = await import(
   "./start-from-scratch"
@@ -65,6 +70,7 @@ beforeEach(() => {
   setupTablesWithRows.mockResolvedValue([]);
   sweepAcsProductsForConnection.mockReset();
   sweepAcsProductsForConnection.mockResolvedValue(NOTHING_LEFT);
+  awaitingOwnProject.mockReset().mockResolvedValue(false);
 });
 
 describe("resetSetupData", () => {
@@ -120,6 +126,15 @@ describe("cleanAcsAfterReset", () => {
 
     await expect(cleanAcsAfterReset("conn-1")).resolves.toBe("busy");
     expect(sweepAcsProductsForConnection).not.toHaveBeenCalled();
+  });
+
+  it("finishes at once for a store still waiting for its own Google project: it has nothing there", async () => {
+    awaitingOwnProject.mockResolvedValue(true);
+
+    await expect(cleanAcsAfterReset("conn-1")).resolves.toBe("done");
+
+    expect(sweepAcsProductsForConnection).not.toHaveBeenCalled();
+    expect(patches().at(-1)).toMatchObject({ status: "done", error: null });
   });
 
   it("finishes only after a second listing proves nothing of the store is left", async () => {

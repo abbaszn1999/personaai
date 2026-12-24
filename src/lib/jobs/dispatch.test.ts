@@ -4,7 +4,8 @@ const getCatalogQueueDepth = vi.fn(async () => 0);
 const listWaitingQueueConnections = vi.fn<() => Promise<Array<{ connectionId: string; waiting: number }> | null>>(async () => []);
 const hasRunsToSettle = vi.fn(async () => false);
 const listUnclaimedSetupResets = vi.fn(async () => [] as string[]);
-const collectWaitingSizingRuns = vi.fn(async () => [] as Array<{ id: string }>);
+const collectWaitingSizingRuns = vi.fn(async () => [] as Array<{ id: string; stage?: string; connectionId?: string }>);
+const awaitingOwnProject = vi.fn<(connectionId: string) => Promise<boolean>>(async () => false);
 const listColumns = vi.fn(async () => [] as Array<{ id: string }>);
 const listPending = vi.fn(async () => [] as Array<{ id: string }>);
 const listSyncableStoreIds = vi.fn(async () => [] as string[]);
@@ -29,6 +30,7 @@ vi.mock("@/lib/db/store-connections", () => ({
   listSyncableStoreIds: () => listSyncableStoreIds(),
 }));
 vi.mock("@/lib/sizing/jobs", () => ({ collectWaitingSizingRuns: () => collectWaitingSizingRuns() }));
+vi.mock("@/lib/catalog/acs/routing", () => ({ awaitingOwnProject: (id: string) => awaitingOwnProject(id) }));
 vi.mock("@/lib/db/background-jobs", () => ({
   listBackgroundJobs: () => listBackgroundJobs(),
   claimBackgroundJob: (input: Record<string, unknown>) => claimBackgroundJob(input),
@@ -50,6 +52,7 @@ beforeEach(() => {
   hasRunsToSettle.mockResolvedValue(false);
   listUnclaimedSetupResets.mockResolvedValue([]);
   collectWaitingSizingRuns.mockResolvedValue([]);
+  awaitingOwnProject.mockResolvedValue(false);
   listColumns.mockResolvedValue([]);
   listPending.mockResolvedValue([]);
   listSyncableStoreIds.mockResolvedValue([]);
@@ -72,6 +75,33 @@ describe("dispatchBackgroundJobs", () => {
     collectWaitingSizingRuns.mockResolvedValue([{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }]);
     await dispatchBackgroundJobs(target);
     expect(started()).toEqual(["store-setup:a", "store-setup:b", "store-setup:c"]);
+  });
+
+  it("starts no publish for a store still waiting for its own Google project, and starts it once it has one", async () => {
+    collectWaitingSizingRuns.mockResolvedValue([
+      { id: "scan", stage: "assign", connectionId: "new-store" },
+      { id: "first-publish", stage: "publish", connectionId: "new-store" },
+    ]);
+    listPending.mockResolvedValue([{ id: "new-store" }]);
+    awaitingOwnProject.mockImplementation(async (id) => id === "new-store");
+
+    await dispatchBackgroundJobs(target);
+    // Only what needs no Google project goes ahead.
+    expect(started()).toEqual(["store-setup:scan"]);
+
+    startTaskRun.mockClear();
+    resetDispatchForTests();
+    collectWaitingSizingRuns.mockResolvedValue([{ id: "first-publish", stage: "publish", connectionId: "new-store" }]);
+    awaitingOwnProject.mockResolvedValue(false);
+    await dispatchBackgroundJobs(target);
+    expect(started()).toEqual(["store-setup:first-publish", "store-backfill:new-store"]);
+  });
+
+  it("starts the job when it cannot tell whether a store is waiting for its project: the job checks again", async () => {
+    listPending.mockResolvedValue([{ id: "store" }]);
+    awaitingOwnProject.mockRejectedValue(new Error("database down"));
+    await dispatchBackgroundJobs(target);
+    expect(started()).toEqual(["store-backfill:store"]);
   });
 
   it("hands the run the same token it claimed with", async () => {

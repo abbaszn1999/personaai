@@ -125,6 +125,15 @@ describe("admin actions on store projects", () => {
     expect(db.setStoreProjectFilling).not.toHaveBeenCalled();
   });
 
+  it("starts no move once the shared project is retired: stores take their project from stock", async () => {
+    delete process.env.ACS_PROJECT_ID;
+    const res = await post({ action: "start-move", connectionId: STORE });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/no shared project to move from/);
+    expect(db.assignStoreProject).not.toHaveBeenCalled();
+    expect(db.updateCatalogSyncState).not.toHaveBeenCalled();
+  });
+
   it("retries a failed project and has the stock keeper run straight away", async () => {
     db.retryFailedProject.mockResolvedValue(true);
     expect((await post({ action: "retry", projectId: "ps-x" })).status).toBe(200);
