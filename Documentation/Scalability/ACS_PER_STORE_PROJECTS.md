@@ -374,8 +374,10 @@ keys.
 Since 25 December the old shared project is dev's only. The live site names no shared project and its login
 has no access to the old one; dev's login (a robot of the old project) has none to the live site's folder,
 organization or store projects (checked that day). Dev can therefore publish there without touching the live
-site. Dev's 4 stores share their ids with the live stores, as dev was copied from the live site on 12
-December, so the old project's Moustache and Fashionista records are dev's catalogs now. Dev's Gemini key
+site. Dev's stores share their ids with the live stores, as dev was copied from the live site on 12
+December, so the old project's records of them are dev's catalogs now. On 25 December dev was slimmed to the
+WordPress store, Fashionista and My Store (owner's decision): the Moustache copy and its 14,515 records in the
+old project are deleted, as is dev's abbaszn1999 account. Dev's Gemini key
 also lives in the old project ("Persona Gemini Key"; the live site's is elsewhere), so dev needs another
 before the old project is ever deleted. The rest of phase 7 is to be discussed.
 

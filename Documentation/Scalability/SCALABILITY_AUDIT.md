@@ -48,7 +48,8 @@ Also fixed along the way, outside the table, and live in production since 18 Dec
 - 21 December: the 22 shopper accounts and 23 avatar photos that persona-dev copied from production on 12 December stay, for testing the official stores.
 - 23 December: every store gets its own Google search project, with nothing shared between stores; shared "pool" projects were rejected. On 24 December the owner confirmed the defaults: 1 ready project kept in stock, 1,000 searches a minute asked of Google for each new store, and a leaving store's project emptied and reused. See [ACS_PER_STORE_PROJECTS.md](ACS_PER_STORE_PROJECTS.md).
 - 24 December: only the two real clients, Moustache and Fashionista, move to their own projects for now. My Store (the owner's own Shopify store), the WooCommerce store and dev stay on the shared project until the owner decides, and Google's increase form for "My Billing Account 2" waits until everything is done.
-- 25 December: My Store and the WooCommerce store are deleted from the live site, as they are not clients. The old shared project is kept for dev only and may be deleted later, so the live site must have no fallback to it. Dev is discussed next.
+- 25 December: My Store and the WooCommerce store are deleted from the live site, as they are not clients. The old shared project is kept for dev only and may be deleted later, so the live site must have no fallback to it.
+- 25 December: dev keeps only the WordPress store, Fashionista and My Store, with their 3 accounts and 10 shoppers. The Moustache copy (its account, store, 12 shoppers and its 14,515 records in the old project) and the abbaszn1999 account are removed from dev. This replaces the 21 December decision to keep all 22 copied shopper accounts.
 
 ## Summary of the first audit, 14 December
 

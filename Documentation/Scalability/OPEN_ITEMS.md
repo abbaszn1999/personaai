@@ -17,8 +17,10 @@ for now. On 25 December My Store and the WooCommerce store were deleted from the
 the live site stopped relying on the old shared project at all: no setting names it, its login has no access
 to it, and a new store that finds the stock empty waits for its own project. Still open, each waiting for the
 owner:
-- **Dev and the old shared project**, which is now dev's only. Its records of the live stores are dev's
-  catalogs too (dev's stores have the same ids), so they stay until that discussion.
+- **Dev and the old shared project**, which is now dev's only. Dev was slimmed on 25 December to the WordPress
+  store, Fashionista and My Store; their records in the old project are dev's catalogs (same store ids as
+  the live ones), and Moustache's are deleted. Still to decide: whether dev keeps the old project or gets
+  projects of its own (then the old project can be deleted; dev's Gemini key lives there too).
 - **Google's increase form for "My Billing Account 2"**, postponed by the owner until everything is done. 3 of
   its 5 places are used: the next 3 new clients get a project, and a 4th would wait for Google. Send it by the
   second new client, as Google takes a few days.
